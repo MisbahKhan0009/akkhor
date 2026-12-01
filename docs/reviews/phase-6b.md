@@ -123,7 +123,7 @@ Fixed in `c9593dd` unless noted.
 | 11 | Fixed after the review (`linkAt` reports a tap on a linked picture). |
 | 12 | Documented in the API doc (clamping at unit edges, search across a cut). |
 | 13 | In part. The space search window is 4 KB; pictures are never cut. Snapping a rare fallback cut to a cluster boundary is left for Phase 7. |
-| 14 | Open, for the app phase that adds figure zoom (A5): draw straight into the bitmap and cap the size. |
+| 14 | Fixed after the review: pictures are drawn straight into the bitmap; the doc asks for at most 4096 px a side. |
 | 15 | Documented: call `outline` once per open. |
 | 16 | Fixed (wording of `rectsOfRange`, `chapterScreenCount`, `count`, and the plan's version example). |
 | 17 | Fixed. The build script asks git for its paths, so worktrees work. |

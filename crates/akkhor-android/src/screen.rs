@@ -66,12 +66,11 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_renderPicture(
             })?;
             let mut bmp = unsafe { LockedBitmap::lock(env, bitmap) }?;
             let (bw, bh) = (bmp.width, bmp.height);
-            let drawn = akkhor::screen::render_picture(images.as_ref(), &picture.src, bw, bh)
-                .ok_or_else(|| Fail::new(ErrorKind::Damaged, "the picture can't be read"))?;
             let out = bmp.pixels()?;
-            let n = drawn.rgba.len().min(out.len());
-            out[..n].copy_from_slice(&drawn.rgba[..n]);
-            Ok((jlong::from(drawn.width) << 32) | jlong::from(drawn.height))
+            let (w, h) =
+                akkhor::screen::render_picture_into(images.as_ref(), &picture.src, bw, bh, out)
+                    .ok_or_else(|| Fail::new(ErrorKind::Damaged, "the picture can't be read"))?;
+            Ok((jlong::from(w) << 32) | jlong::from(h))
         })
     })
 }

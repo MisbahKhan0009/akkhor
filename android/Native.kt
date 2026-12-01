@@ -233,8 +233,10 @@ object Native {
     /** Draws the whole picture `id` of screen `screen` fitted into
      *  `bitmap` (top left, its shape kept, the rest cleared) at the
      *  bitmap's size: for zoom, use a bigger bitmap (PDF regions are
-     *  drawn from the page at that scale, so 3x stays sharp). Returns
-     *  (width shl 32) or height of what was drawn; -1 on error. */
+     *  drawn from the page at that scale, so 3x stays sharp). Keep the
+     *  bitmap to about the screen's size times the zoom, at most 4096 px
+     *  a side. Returns (width shl 32) or height of what was drawn; -1 on
+     *  error. */
     external fun renderPicture(handle: Long, screen: Int, id: Int, bitmap: Bitmap): Long
 
     /** The paragraphs on screen `screen`, in reading order, JSON [{start,

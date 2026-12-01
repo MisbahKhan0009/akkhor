@@ -111,7 +111,27 @@ pub fn render_picture(
     width: u32,
     height: u32,
 ) -> Option<DrawnPicture> {
-    if width == 0 || height == 0 {
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let (w, h) = render_picture_into(images, src, width, height, &mut rgba)?;
+    Some(DrawnPicture {
+        width: w,
+        height: h,
+        rgba,
+    })
+}
+
+/// [`render_picture`] straight into `out` (premultiplied RGBA, rows of
+/// `width * 4` bytes, at least `width * height * 4` long): no second
+/// buffer of the box's size. Gives the size drawn.
+pub fn render_picture_into(
+    images: &dyn ImageProvider,
+    src: &str,
+    width: u32,
+    height: u32,
+    out: &mut [u8],
+) -> Option<(u32, u32)> {
+    let need = width as usize * height as usize * 4;
+    if width == 0 || height == 0 || out.len() < need {
         return None;
     }
     let (iw, ih) = images.size(src)?;
@@ -125,10 +145,10 @@ pub fn render_picture(
     } else {
         resize(&img, w, h)
     };
-    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    out[..need].fill(0);
     for y in 0..h as usize {
         let src_row = &pixels[y * w as usize * 4..][..w as usize * 4];
-        let dst_row = &mut rgba[y * width as usize * 4..][..w as usize * 4];
+        let dst_row = &mut out[y * width as usize * 4..][..w as usize * 4];
         for (d, s) in dst_row
             .as_chunks_mut::<4>()
             .0
@@ -142,11 +162,7 @@ pub fn render_picture(
             d[3] = s[3];
         }
     }
-    Some(DrawnPicture {
-        width: w,
-        height: h,
-        rgba,
-    })
+    Some((w, h))
 }
 
 /// What a paragraph on a screen is, for TalkBack.
