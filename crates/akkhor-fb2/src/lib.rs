@@ -66,6 +66,27 @@ struct Chapters {
 }
 
 impl Fb2Book {
+    /// The book's description (title, authors, language, cover name)
+    /// without decoding the whole file: a plain FB2 is read up to its
+    /// `</description>`. A zipped one is opened as usual.
+    pub fn peek(source: Source) -> Result<Metadata> {
+        let bytes = source.bytes();
+        if bytes.starts_with(b"PK\x03\x04") {
+            return Self::open(source).map(|b| b.metadata);
+        }
+        let window = &bytes[..bytes.len().min(4 << 20)];
+        let end = window
+            .windows(14)
+            .position(|w| w.eq_ignore_ascii_case(b"</description>"))
+            .map_or(window.len(), |i| i + 14);
+        let xml = decode(&bytes[..end]);
+        let head = &xml.as_bytes()[..xml.len().min(4096)];
+        if !head.windows(12).any(|w| w == b"<FictionBook") {
+            return Err(Error::malformed("not a FictionBook document"));
+        }
+        Ok(metadata(&xml))
+    }
+
     pub fn open(source: Source) -> Result<Self> {
         let bytes = source.bytes();
         let raw: Vec<u8>;

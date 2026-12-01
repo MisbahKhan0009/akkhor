@@ -166,12 +166,12 @@ pub fn peek_source(source: Source, name: Option<&str>) -> Peek {
             Err(e) => p.failed(&e),
         },
         #[cfg(feature = "fb2")]
-        Format::Fb2 => match crate::fb2::Fb2Book::open(source) {
-            Ok(b) => Peek {
-                has_cover: b.metadata.cover.is_some(),
-                title: b.metadata.title.clone(),
-                authors: b.metadata.authors.clone(),
-                language: b.metadata.language.clone(),
+        Format::Fb2 => match crate::fb2::Fb2Book::peek(source) {
+            Ok(m) => Peek {
+                has_cover: m.cover.is_some(),
+                title: m.title,
+                authors: m.authors,
+                language: m.language,
                 ..p
             },
             Err(e) => p.failed(&e),
