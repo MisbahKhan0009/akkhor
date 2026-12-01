@@ -54,125 +54,205 @@ pub struct EpubBook {
     pub toc: Vec<TocEntry>,
 }
 
+/// What the package document (OPF) says: metadata, the manifest, the
+/// reading order and where the NCX is.
+struct Package {
+    metadata: Metadata,
+    /// id, href, media type, properties.
+    manifest: Vec<(String, String, String, String)>,
+    spine_ids: Vec<String>,
+    ncx_id: Option<String>,
+    /// The OPF's own folder, which its hrefs are relative to.
+    dir: String,
+}
+
+impl Package {
+    fn resolve(&self, href: &str) -> String {
+        join_path(&self.dir, &percent_decode(href))
+    }
+}
+
+/// Reads the package document. The OPF is never encrypted, even in books
+/// with DRM, so this works for every EPUB.
+fn read_package(zip: &ZipArchive) -> Result<Package> {
+    // A missing file here is a damaged book, not a bad index.
+    let missing = |e: Error, what: &str| match e {
+        Error::OutOfRange => Error::malformed(format!("EPUB has no {what}")),
+        e => e,
+    };
+    let container = zip
+        .read_string("META-INF/container.xml")
+        .map_err(|e| missing(e, "container.xml"))?;
+    let opf_path = Tokenizer::new(&container)
+        .find_map(|t| match t {
+            Token::Start { name, attrs, .. } if name == "rootfile" => attr(&attrs, "full-path"),
+            _ => None,
+        })
+        .ok_or_else(|| Error::malformed("EPUB has no package document"))?;
+    let dir = parent_dir(&opf_path);
+    let opf = zip
+        .read_string(&opf_path)
+        .map_err(|e| missing(e, "package document"))?;
+
+    let mut metadata = Metadata::default();
+    let mut manifest: Vec<(String, String, String, String)> = Vec::new();
+    let mut spine_ids: Vec<String> = Vec::new();
+    let mut ncx_id: Option<String> = None;
+    let mut current_meta: Option<&'static str> = None;
+    let mut cover_id: Option<String> = None;
+
+    for tok in Tokenizer::new(&opf) {
+        match tok {
+            Token::Start { name, attrs, .. } => match name.as_str() {
+                "title" => current_meta = Some("title"),
+                "creator" => current_meta = Some("creator"),
+                "language" => current_meta = Some("language"),
+                "publisher" => current_meta = Some("publisher"),
+                // EPUB 2: <meta name="cover" content="item-id"/>.
+                "meta" => {
+                    if attr(&attrs, "name").as_deref() == Some("cover") {
+                        cover_id = attr(&attrs, "content");
+                    }
+                    current_meta = None;
+                }
+                "item" => {
+                    let get = |k| attr(&attrs, k).unwrap_or_default();
+                    manifest.push((get("id"), get("href"), get("media-type"), get("properties")));
+                }
+                "spine" => ncx_id = attr(&attrs, "toc"),
+                "itemref" => {
+                    if attr(&attrs, "linear").as_deref() != Some("no")
+                        && let Some(id) = attr(&attrs, "idref")
+                    {
+                        spine_ids.push(id);
+                    }
+                }
+                _ => current_meta = None,
+            },
+            Token::Text(t) => {
+                if let Some(field) = current_meta.take() {
+                    let v = t.trim().to_string();
+                    if !v.is_empty() {
+                        if field == "creator" {
+                            metadata.creators.push(v.clone());
+                        }
+                        let slot = match field {
+                            "title" => &mut metadata.title,
+                            "creator" => &mut metadata.creator,
+                            "publisher" => &mut metadata.publisher,
+                            _ => &mut metadata.language,
+                        };
+                        slot.get_or_insert(v);
+                    }
+                }
+            }
+            Token::End { .. } => current_meta = None,
+        }
+    }
+
+    // Cover: EPUB 3 `properties="cover-image"`, else EPUB 2's meta, else
+    // an image item whose id or name says cover.
+    let is_image = |m: &&(String, String, String, String)| m.2.starts_with("image/");
+    metadata.cover = manifest
+        .iter()
+        .find(|m| m.3.split_whitespace().any(|p| p == "cover-image"))
+        .or_else(|| {
+            cover_id
+                .as_ref()
+                .and_then(|id| manifest.iter().find(|m| &m.0 == id))
+                .filter(is_image)
+        })
+        .or_else(|| {
+            manifest.iter().filter(is_image).find(|m| {
+                m.0.to_ascii_lowercase().contains("cover")
+                    || m.1.to_ascii_lowercase().contains("cover")
+            })
+        })
+        .map(|m| join_path(&dir, &percent_decode(&m.1)));
+    Ok(Package {
+        metadata,
+        manifest,
+        spine_ids,
+        ncx_id,
+        dir,
+    })
+}
+
+/// An EPUB looked at without being opened: its metadata and whether it
+/// is protected, read from the package document and `META-INF` only.
+pub struct EpubPeek {
+    zip: ZipArchive,
+    pub metadata: Metadata,
+    /// DRM: the book's text is encrypted (see [`EpubBook::open`]).
+    pub protected: bool,
+    /// Archive paths `encryption.xml` lists, fonts included.
+    encrypted: Vec<String>,
+}
+
+impl EpubPeek {
+    pub fn new(source: Source) -> Result<Self> {
+        source.advise_random();
+        let zip = ZipArchive::open(source)?;
+        let (protected, encrypted) = encryption(&zip);
+        let metadata = read_package(&zip)?.metadata;
+        Ok(Self {
+            zip,
+            metadata,
+            protected,
+            encrypted,
+        })
+    }
+
+    /// Whether the book names a cover that is not encrypted.
+    pub fn has_readable_cover(&self) -> bool {
+        self.metadata
+            .cover
+            .as_ref()
+            .is_some_and(|c| !self.encrypted.contains(c) && self.zip.contains(c))
+    }
+
+    /// The cover image's bytes, when the book names one and it is not
+    /// encrypted.
+    pub fn cover_bytes(&self) -> Option<Vec<u8>> {
+        if !self.has_readable_cover() {
+            return None;
+        }
+        self.zip.read(self.metadata.cover.as_deref()?).ok()
+    }
+}
+
 impl EpubBook {
     pub fn open(source: Source) -> Result<Self> {
         source.advise_random();
         let zip = ZipArchive::open(source)?;
-        if is_drm_protected(&zip) {
+        if encryption(&zip).0 {
             return Err(Error::Protected);
         }
-
-        let container = zip.read_string("META-INF/container.xml")?;
-        let opf_path = Tokenizer::new(&container)
-            .find_map(|t| match t {
-                Token::Start { name, attrs, .. } if name == "rootfile" => attr(&attrs, "full-path"),
-                _ => None,
-            })
-            .ok_or_else(|| Error::malformed("EPUB has no package document"))?;
-        let opf_dir = parent_dir(&opf_path);
-        let opf = zip.read_string(&opf_path)?;
-
-        let mut metadata = Metadata::default();
-        let mut manifest: Vec<(String, String, String, String)> = Vec::new(); // id, href, media, props
-        let mut spine_ids: Vec<String> = Vec::new();
-        let mut ncx_id: Option<String> = None;
-        let mut current_meta: Option<&'static str> = None;
-        let mut cover_id: Option<String> = None;
-
-        for tok in Tokenizer::new(&opf) {
-            match tok {
-                Token::Start { name, attrs, .. } => match name.as_str() {
-                    "title" => current_meta = Some("title"),
-                    "creator" => current_meta = Some("creator"),
-                    "language" => current_meta = Some("language"),
-                    "publisher" => current_meta = Some("publisher"),
-                    // EPUB 2: <meta name="cover" content="item-id"/>.
-                    "meta" => {
-                        if attr(&attrs, "name").as_deref() == Some("cover") {
-                            cover_id = attr(&attrs, "content");
-                        }
-                        current_meta = None;
-                    }
-                    "item" => {
-                        let get = |k| attr(&attrs, k).unwrap_or_default();
-                        manifest.push((
-                            get("id"),
-                            get("href"),
-                            get("media-type"),
-                            get("properties"),
-                        ));
-                    }
-                    "spine" => ncx_id = attr(&attrs, "toc"),
-                    "itemref" => {
-                        if attr(&attrs, "linear").as_deref() != Some("no")
-                            && let Some(id) = attr(&attrs, "idref")
-                        {
-                            spine_ids.push(id);
-                        }
-                    }
-                    _ => current_meta = None,
-                },
-                Token::Text(t) => {
-                    if let Some(field) = current_meta.take() {
-                        let v = t.trim().to_string();
-                        if !v.is_empty() {
-                            if field == "creator" {
-                                metadata.creators.push(v.clone());
-                            }
-                            let slot = match field {
-                                "title" => &mut metadata.title,
-                                "creator" => &mut metadata.creator,
-                                "publisher" => &mut metadata.publisher,
-                                _ => &mut metadata.language,
-                            };
-                            slot.get_or_insert(v);
-                        }
-                    }
-                }
-                Token::End { .. } => current_meta = None,
-            }
-        }
-
-        let resolve = |href: &str| join_path(&opf_dir, &percent_decode(href));
-        // Cover: EPUB 3 `properties="cover-image"`, else EPUB 2's meta, else
-        // an image item whose id or name says cover.
-        let is_image = |m: &&(String, String, String, String)| m.2.starts_with("image/");
-        metadata.cover = manifest
-            .iter()
-            .find(|m| m.3.split_whitespace().any(|p| p == "cover-image"))
-            .or_else(|| {
-                cover_id
-                    .as_ref()
-                    .and_then(|id| manifest.iter().find(|m| &m.0 == id))
-                    .filter(is_image)
-            })
-            .or_else(|| {
-                manifest.iter().filter(is_image).find(|m| {
-                    m.0.to_ascii_lowercase().contains("cover")
-                        || m.1.to_ascii_lowercase().contains("cover")
-                })
-            })
-            .map(|m| resolve(&m.1));
-        let spine = spine_ids
+        let package = read_package(&zip)?;
+        let manifest = &package.manifest;
+        let spine = package
+            .spine_ids
             .iter()
             .filter_map(|id| manifest.iter().find(|m| &m.0 == id))
-            .map(|m| resolve(&m.1))
+            .map(|m| package.resolve(&m.1))
             .collect();
 
         // Table of contents: EPUB 3 nav document, else EPUB 2 NCX.
         let nav = manifest
             .iter()
             .find(|m| m.3.split_whitespace().any(|p| p == "nav"));
-        let ncx = ncx_id
-            .and_then(|id| manifest.iter().find(|m| m.0 == id))
+        let ncx = package
+            .ncx_id
+            .as_ref()
+            .and_then(|id| manifest.iter().find(|m| &m.0 == id))
             .or_else(|| manifest.iter().find(|m| m.2 == "application/x-dtbncx+xml"));
         let toc = if let Some(nav) = nav {
-            let path = resolve(&nav.1);
+            let path = package.resolve(&nav.1);
             zip.read_string(&path)
                 .map(|s| parse_nav(&s, &parent_dir(&path)))
                 .unwrap_or_default()
         } else if let Some(ncx) = ncx {
-            let path = resolve(&ncx.1);
+            let path = package.resolve(&ncx.1);
             zip.read_string(&path)
                 .map(|s| parse_ncx(&s, &parent_dir(&path)))
                 .unwrap_or_default()
@@ -182,7 +262,7 @@ impl EpubBook {
 
         Ok(Self {
             zip,
-            metadata,
+            metadata: package.metadata,
             spine,
             toc,
         })
@@ -302,19 +382,19 @@ impl ImageProvider for ChapterImages<'_> {
     }
 }
 
-/// Font obfuscation (IDPF and Adobe) "encrypts" embedded fonts only; the
-/// text is readable. Anything else in `encryption.xml`, or an Adobe
-/// `rights.xml`, means real DRM.
-fn is_drm_protected(zip: &ZipArchive) -> bool {
+/// Whether the book has DRM, and the archive paths `encryption.xml`
+/// lists. Font obfuscation (IDPF and Adobe) "encrypts" embedded fonts
+/// only; the text is readable. Anything else in `encryption.xml`, or an
+/// Adobe `rights.xml`, means real DRM.
+fn encryption(zip: &ZipArchive) -> (bool, Vec<String>) {
     const FONT_OBFUSCATION: [&str; 2] = [
         "http://www.idpf.org/2008/embedding",
         "http://ns.adobe.com/pdf/enc#RC",
     ];
-    if zip.contains("META-INF/rights.xml") {
-        return true;
-    }
+    let mut protected = zip.contains("META-INF/rights.xml");
+    let mut paths = Vec::new();
     let Ok(xml) = zip.read_string("META-INF/encryption.xml") else {
-        return false;
+        return (protected, paths);
     };
     let mut algorithm: Option<String> = None;
     for tok in Tokenizer::new(&xml) {
@@ -324,21 +404,24 @@ fn is_drm_protected(zip: &ZipArchive) -> bool {
                 algorithm = attr(&attrs, "algorithm")
             }
             Token::Start { name, attrs, .. } if name == "cipherreference" => {
-                let uri = attr(&attrs, "uri").unwrap_or_default().to_ascii_lowercase();
+                let uri = attr(&attrs, "uri").unwrap_or_default();
+                let lower = uri.to_ascii_lowercase();
                 let is_font = [".ttf", ".otf", ".woff", ".woff2"]
                     .iter()
-                    .any(|e| uri.ends_with(e));
+                    .any(|e| lower.ends_with(e));
                 let obfuscation = algorithm
                     .as_deref()
                     .is_some_and(|a| FONT_OBFUSCATION.contains(&a));
                 if !(obfuscation && is_font) {
-                    return true;
+                    protected = true;
                 }
+                // URIs are relative to the container's root.
+                paths.push(join_path("", &percent_decode(&uri)));
             }
             _ => {}
         }
     }
-    false
+    (protected, paths)
 }
 
 fn attr(attrs: &[(String, String)], key: &str) -> Option<String> {
@@ -593,6 +676,10 @@ mod tests {
         assert_eq!(b.chapter_sizes().len(), 1);
     }
 
+    fn is_drm_protected(z: &ZipArchive) -> bool {
+        encryption(z).0
+    }
+
     #[test]
     fn font_obfuscation_is_not_drm() {
         let enc = |alg: &str, uri: &str| {
@@ -605,6 +692,7 @@ mod tests {
         let z = zip_with(&[("META-INF/encryption.xml", &idpf)]);
         assert!(z.read_string("META-INF/encryption.xml").is_ok());
         assert!(!is_drm_protected(&z));
+        assert_eq!(encryption(&z).1, ["OEBPS/Misc/Font.otf"]);
         let adept = enc(
             "http://www.w3.org/2001/04/xmlenc#aes128-cbc",
             "OEBPS/Text/ch1.xhtml",

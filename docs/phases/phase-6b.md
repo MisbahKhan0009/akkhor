@@ -235,10 +235,10 @@ the other (review, reading specs), not for compiling.
 - [x] Pictures on a screen, drawn full size
 - [x] Paragraphs on a screen for TalkBack
 - [x] One outline call for every format, with locators and progress (PDFs without an outline give none)
-- [ ] `peek` for protected, unsupported and damaged files
+- [x] `peek` for protected, unsupported and damaged files (EPUB and Kindle DRM with title and cover, PDF passwords, KFX, Topaz, CBR, CB7 by bytes or name; `tests/corpus/peek`)
 - [x] Error codes; PDF passwords (owner passwords of RC4 PDFs not accepted: hayro checks only the user password there)
-- [ ] Fingerprints; `findQuote`
-- [ ] PDF export estimate, progress and cancel
+- [x] Fingerprints; `findQuote` (reflowed books in book chapters, quotes across paragraphs; PDFs in page text)
+- [x] PDF export estimate (exact), progress and cancel (the writer steps a few pages at a time; `pdfWritePages` is the same writer run to the end)
 - [x] `version()`
 - [x] Long chapters split into parts; locators, progress, search and contents follow; `chapterOfLocator`, `chapterScreenCount` (2.6 MB text: open plus first screen 26 ms on the VM)
 - [ ] `apiVersion` 2; the interface table above matches Native.kt

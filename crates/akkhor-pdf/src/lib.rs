@@ -28,6 +28,8 @@ pub mod text;
 mod theme;
 #[cfg(feature = "write")]
 mod write;
+#[cfg(feature = "write")]
+pub use write::PageWriter;
 mod xmp;
 
 pub use reference::register_reference_font;
@@ -329,6 +331,42 @@ impl PdfDocument {
         contain(|| write::pages(&self.pdf, pages))?
     }
 
+    /// The same copy as [`write_pages`](Self::write_pages), made a few
+    /// pages at a time with [`write_step`](Self::write_step), for
+    /// progress and stopping. Refused as `write_pages` refuses.
+    #[cfg(feature = "write")]
+    pub fn page_writer(&self, pages: &[usize]) -> Result<PageWriter> {
+        contain(|| PageWriter::new(&self.pdf, pages, false))?
+    }
+
+    /// Copies up to `max_pages` more pages into `w` (fewer once
+    /// `max_bytes` of output wait to be taken), and ends the file after
+    /// the last. True when the file is complete. `w` must come from this
+    /// document's [`page_writer`](Self::page_writer).
+    #[cfg(feature = "write")]
+    pub fn write_step(
+        &self,
+        w: &mut PageWriter,
+        max_pages: usize,
+        max_bytes: usize,
+    ) -> Result<bool> {
+        contain(|| w.step(&self.pdf, max_pages, max_bytes))?
+    }
+
+    /// The exact size in bytes of the file [`write_pages`](Self::write_pages)
+    /// would make: every object the pages use counted once, streams
+    /// counted without being copied.
+    #[cfg(feature = "write")]
+    pub fn write_size(&self, pages: &[usize]) -> Result<u64> {
+        contain(|| {
+            let mut w = PageWriter::new(&self.pdf, pages, true)?;
+            while !w.step(&self.pdf, 64, usize::MAX)? {
+                w.take_output();
+            }
+            Ok(w.len())
+        })?
+    }
+
     /// The table of contents (PDF outlines), read on demand. Empty when
     /// the PDF has none.
     pub fn outline(&self) -> Vec<OutlineItem> {
@@ -500,7 +538,19 @@ impl PdfDocument {
             title,
             author,
             subject: text(&m.subject),
+            language: contain(|| self.language()).ok().flatten(),
         }
+    }
+
+    /// The document's language (the catalogue's `/Lang`), if it names one.
+    fn language(&self) -> Option<String> {
+        use hayro_syntax::object::{Dict, String as PdfString};
+        let xref = self.pdf.xref();
+        let catalog = xref.get::<Dict<'_>>(xref.root_id())?;
+        let lang = catalog.get::<PdfString<'_>>(b"Lang")?;
+        let t = glyphs::text_string(lang.as_bytes());
+        let t = t.trim().trim_matches('\0').trim();
+        (!t.is_empty() && t.len() <= 35).then(|| t.to_string())
     }
 
     /// The document's XMP metadata as text, if it has some (at most 1 MB).
@@ -983,6 +1033,8 @@ pub struct PdfInfo {
     pub title: Option<String>,
     pub author: Option<String>,
     pub subject: Option<String>,
+    /// A language tag from the catalogue (`/Lang`), as the PDF gives it.
+    pub language: Option<String>,
 }
 
 /// A rendered page: RGBA8, premultiplied alpha, rows tightly packed.

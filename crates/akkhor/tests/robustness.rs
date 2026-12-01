@@ -33,6 +33,10 @@ fn fixture(name: &str) -> Vec<u8> {
 
 /// Opens `bytes` and exercises everything the format offers.
 fn exercise(bytes: Vec<u8>, name: &str, fonts: &FontSet) {
+    // A look without opening, and its cover and fingerprint.
+    let _ = akkhor::peek::peek_source(Source::from_vec(bytes.clone()), Some(name));
+    let _ = akkhor::peek::peek_cover(Source::from_vec(bytes.clone()), Some(name), 64, 64);
+    let _ = akkhor::fingerprint::of_bytes(&bytes);
     let Ok(book) = akkhor::open_source(Source::from_vec(bytes), Some(name)) else {
         return;
     };

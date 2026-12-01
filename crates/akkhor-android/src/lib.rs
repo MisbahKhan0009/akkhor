@@ -39,6 +39,13 @@ fn set_failure(f: Fail) {
     LAST_KIND.with(|k| k.set(f.kind as u8));
 }
 
+/// Forgets the last failure, for a call whose null result is an answer
+/// (nothing found), not a failure.
+pub(crate) fn clear_failure() {
+    LAST_ERROR.with(|e| *e.borrow_mut() = None);
+    LAST_KIND.with(|k| k.set(0));
+}
+
 /// Why a call failed: its kind (`lastErrorKind`) and the sentence
 /// `lastError` gives.
 #[derive(Debug)]
@@ -93,6 +100,7 @@ struct Handle {
 
 #[cfg(feature = "flow")]
 mod app;
+mod library;
 #[cfg(feature = "flow")]
 mod screen;
 
@@ -494,18 +502,30 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_openFd(
 /// # Safety
 /// `fd` must be an open file descriptor for the duration of the call.
 pub(crate) unsafe fn source_of_fd(fd: jint) -> Result<Source, Fail> {
+    let file = unsafe { file_of_fd(fd)? };
+    Ok(Source::from_file(&file)?)
+}
+
+/// A duplicate of `fd` as a file of our own.
+///
+/// # Safety
+/// `fd` must be an open file descriptor for the duration of the call, or
+/// negative (refused).
+pub(crate) unsafe fn file_of_fd(fd: jint) -> Result<std::fs::File, Fail> {
+    if fd < 0 {
+        return Err(format!("not a file descriptor: {fd}").into());
+    }
     #[cfg(unix)]
     {
         use std::os::fd::BorrowedFd;
         // SAFETY: the caller guarantees `fd` is open for this call; we
-        // duplicate it before use and never close the original.
+        // duplicate it before use and never close the original. A closed
+        // one fails to duplicate (EBADF).
         let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
-        let file = std::fs::File::from(owned);
-        Ok(Source::from_file(&file)?)
+        Ok(std::fs::File::from(owned))
     }
     #[cfg(not(unix))]
     {
-        let _ = fd;
         Err("file descriptors are only supported on Unix".into())
     }
 }
@@ -517,6 +537,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_close(_: *mut JNIEnv, _: jc
     let removed = registry().remove(&h);
     #[cfg(feature = "flow")]
     app::forget_searches(h);
+    library::forget_jobs(h);
     if let Some(g) = GENERATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

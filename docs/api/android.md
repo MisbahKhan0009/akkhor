@@ -100,6 +100,54 @@ there is no cover (draw a placeholder). Info and cover take under 50 ms a
 book once the engine is warm; the first PDF of a session also reads the
 reference fonts once (a few hundred ms).
 
+## Files the library has not opened
+
+`peek(path)` and `peekFd(fd, name)` say what a file is without opening the
+book: for a library scan, and for the screens that explain why a book
+cannot be read.
+
+```json
+{"format":"epub","supported":true,"protected":true,"password":false,
+ "title":"The River Village","authors":["Akkhor Test"],"language":"en",
+ "has_cover":true,"error":2}
+```
+
+| Field | Meaning |
+|---|---|
+| `format` | `pdf`, `epub`, `mobi`, `fb2`, `cbz`, `txt`; or `kfx`, `topaz`, `cbr`, `cb7`, which are named but not read; `null` for a file the engine does not know |
+| `supported` | false: X03 (not supported). A `.cbr` that is really a zip is a `cbz` and opens |
+| `protected` | DRM: X01. Title, authors and cover still come when the book has them |
+| `password` | a PDF with a user password: X10, then `openPath(path, password)` |
+| `has_cover` | `renderPeekCover` can draw a cover (an encrypted cover is not drawn) |
+| `error` | the `lastErrorKind` opening the file would give: 0 when it opens, 1 damaged (X02), 2 protected, 3 password, 5 unsupported, 9 unknown |
+
+Only what describes the book is read: an EPUB's package document (readable
+even with Adobe DRM), a Kindle book's headers and EXTH records, a PDF's
+trailer and information dictionary (so a PDF without a title in it gives
+`null` here, while `info` looks at its first page), a comic's ComicInfo,
+an FB2's description, a text file's first lines. KFX, Topaz, CBR and CB7
+are known by their first bytes, or by their name (`.kfx`, `.tpz`,
+`.azw1`, `.cbr`, `.cb7`) when the bytes say nothing clearer, so pass
+`name` to `peekFd`. `peek` gives null only when the file cannot be read
+at all (kind 6 not found, 10 I/O).
+
+`renderPeekCover(path, bitmap)` draws the cover as `renderCover` does,
+for books that may not open: an EPUB cover not listed in
+`encryption.xml`, a Kindle book's cover record (never encrypted), and
+otherwise the cover of the opened book (a PDF's first page, which needs
+its password). It returns 0 when there is none to draw.
+
+**Fingerprints.** `fingerprint(path)` and `fingerprintFd(fd)` give 16
+hex digits that name a file's content: store them with the book to find
+it again after a move (X04), to spot a duplicate (X06), and to see that a
+file changed (X11). They hash (FNV-1a 64) the size, the first and the
+last 64 KB (the whole file up to 128 KB) and a PDF's `/ID`: two reads, well
+under a millisecond, so a library scan can fingerprint every file. A
+change in the middle of a big file alone is not seen; a PDF saved again by
+an editor changes its end, so it is. `fingerprintFd` leaves the
+descriptor's read position alone. A negative descriptor is kind 11, a
+closed one kind 10.
+
 ## Layout options
 
 `options` is a JSON object; every field is optional and unknown fields are
@@ -231,6 +279,29 @@ the boxes to paint on a screen of the laid-out chapter (pixels) or on the
 PDF page (points). Boxes always cover whole syllables. A range saved in one
 view can be shown in the other with `convertLocator` on both ends.
 
+**Finding a quote again.** When a file changed (X11) a stored locator may
+point at other text. `findQuote(handle, quote, before, after)` looks for
+the highlight's text and gives `{"start", "end"}` locators, or null:
+
+```kotlin
+// Stored with the highlight: its text, and some 40 characters before and
+// after it (from textOfRange of its paragraph, say).
+val text = Native.textOfRange(book, start, end)
+// Later, in the changed file:
+val now = Native.findQuote(book, text, before, after)   // {"start","end"} or null
+```
+
+Every place the quote occurs counts (Indic spellings fold as in search;
+line breaks in the quote match paragraph breaks, so a quote may cross
+paragraphs, not chapters or pages). The place whose text before and after
+matches `before` and `after` furthest wins (characters matched outwards
+from the quote). A quote found once is returned whatever its context;
+with no context, only such a unique match counts; a tie gives null. Null
+for "not found" leaves `lastErrorKind` at 0. Reflowed books give reflow
+places; PDFs give page places (`convertLocator` for the Reflow view);
+comics have no text. It reads every chapter or page, so call it on a
+background thread.
+
 ## Pictures and zoom
 
 `picturesOnScreen(handle, screen)` lists the pictures on a screen of the
@@ -321,8 +392,33 @@ Each page is copied with everything it uses, streams untouched, so its
 text stays selectable and the file is about the size of what the pages
 use (11 pages of a 41 MB book: 2.5 MB, 30 ms). Highlights, notes and
 drawn form fields come along; links and the outline do not. Encrypted
-PDFs are refused, even those that open without a password. Write to the
-app's cache directory, then share the file.
+PDFs are refused (kind 2), even those that open without a password. Write
+to the app's cache directory, then share the file.
+
+For a chosen range (S08) `pdfEstimateSize(handle, pages)` gives the size
+of the file in bytes before it is made. It is exact: the writer runs
+without copying stream data, counting every object the pages use once.
+
+For more than a few pages (S14), write with progress:
+
+```kotlin
+val id = Native.pdfWriteStart(book, pages, path)   // 0: see lastErrorKind (2 encrypted)
+while (true) {
+    val p = Native.pdfWriteNext(id)                // a few pages a call
+    if (p < 0) { showError(); break }              // the partial file is gone
+    progress.value = p
+    if (p >= 1f) { share(path); break }            // complete, at `path`
+    if (cancelled) { Native.pdfWriteCancel(id); break }
+}
+```
+
+Each `pdfWriteNext` copies up to 8 pages (fewer when they make over 4 MB)
+into `path.part` and returns the share of pages done, below 1 until the
+file is complete; the call that ends it moves the file to `path` and
+returns 1, and the export is then over (another `pdfWriteNext` is kind
+11). `pdfWriteCancel` stops an export and deletes its partial file;
+closing the book does the same for its exports. Call `pdfWriteNext` off
+the UI thread: it holds the book while it copies.
 
 ## Memory
 
