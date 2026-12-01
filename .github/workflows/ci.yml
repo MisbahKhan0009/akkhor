@@ -138,6 +138,8 @@ jobs:
              tests/fixtures/indic-sample.epub tests/corpus/books/bn-book.txt \
              tests/corpus/formats/bn.azw3 tests/corpus/formats/hi.kf7.mobi \
              tests/corpus/formats/rich.bn.fb2 tests/corpus/formats/manga.cbz phone/books/
+          # A 2.6 MB one-chapter book (6b.11 reads it in parts); our own text.
+          python3 -c "import sys; p='আমার সোনার বাংলা, আমি তোমায় ভালোবাসি। চিরদিন তোমার আকাশ, তোমার বাতাস। The quick brown fox jumps over the lazy dog.\n\n'; sys.stdout.write(p * (2600000 // len(p.encode())))" > phone/books/long.txt
           echo "akkhor-bench (arm64-v8a): $(stat -c %s phone/akkhor-bench) bytes" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

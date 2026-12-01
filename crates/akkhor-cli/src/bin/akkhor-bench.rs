@@ -331,14 +331,13 @@ fn phone(file: &str) -> Result<String, String> {
         time(&mut out, "redraw", t);
     }
     let mut reading = akkhor::Reading::new(&book);
-    if reading.chapter_count() > 0 {
+    if reading.unit_count() > 0 {
+        // What the app lays out first: unit 0 (a chapter, or the first
+        // part of a long one).
         let t = Instant::now();
-        let doc = reading
-            .chapter(&book, 0)
-            .map_err(|e| e.to_string())?
-            .document
-            .clone();
+        let doc = reading.part(&book, 0).map_err(|e| e.to_string())?.doc;
         time(&mut out, "chapter", t);
+        out.push(format!("\"units\":{}", reading.unit_count()));
         let t = Instant::now();
         let pages = paginate(&doc, &opts, &fonts);
         time(&mut out, "layout", t);
