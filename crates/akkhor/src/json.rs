@@ -59,16 +59,21 @@ impl Obj {
 
     pub fn num(mut self, k: &str, v: f64) -> Self {
         self.key(k);
-        if v.is_finite() {
-            // Integers without a fraction; others to 4 places.
-            if v.fract() == 0.0 && v.abs() < 1e15 {
-                let _ = write!(self.out, "{}", v as i64);
-            } else {
-                let _ = write!(self.out, "{:.4}", v);
+        number(&mut self.out, v);
+        self
+    }
+
+    /// An array of numbers, written as [`num`](Self::num) writes one.
+    pub fn nums(mut self, k: &str, v: &[f64]) -> Self {
+        self.key(k);
+        self.out.push('[');
+        for (i, &n) in v.iter().enumerate() {
+            if i > 0 {
+                self.out.push(',');
             }
-        } else {
-            self.out.push_str("null");
+            number(&mut self.out, n);
         }
+        self.out.push(']');
         self
     }
 
@@ -112,6 +117,20 @@ impl Obj {
     }
 }
 
+/// Writes a number: integers without a fraction, others to 4 places,
+/// `null` for NaN and infinities.
+fn number(out: &mut String, v: f64) {
+    if v.is_finite() {
+        if v.fract() == 0.0 && v.abs() < 1e15 {
+            let _ = write!(out, "{}", v as i64);
+        } else {
+            let _ = write!(out, "{:.4}", v);
+        }
+    } else {
+        out.push_str("null");
+    }
+}
+
 /// A JSON array of values already written as JSON.
 pub fn array<I: IntoIterator<Item = String>>(items: I) -> String {
     let mut out = String::from("[");
@@ -138,10 +157,11 @@ mod tests {
             .num("quality", 0.5)
             .bool("ok", true)
             .strs("authors", &["এক".into(), "দুই".into()])
+            .nums("box", &[1.0, 2.5])
             .end();
         assert_eq!(
             j,
-            r#"{"title":"নদী \"ও\" গ্রাম\n","author":null,"pages":12,"quality":0.5000,"ok":true,"authors":["এক","দুই"]}"#
+            r#"{"title":"নদী \"ও\" গ্রাম\n","author":null,"pages":12,"quality":0.5000,"ok":true,"authors":["এক","দুই"],"box":[1,2.5000]}"#
         );
         assert_eq!(Obj::new().end(), "{}");
         assert_eq!(array(["1".into(), "{}".into()]), "[1,{}]");

@@ -94,9 +94,14 @@ object Native {
      *  has no cover (draw a placeholder); -1 on error. */
     external fun renderCover(handle: Long, bitmap: Bitmap): Long
 
-    /** Table of contents: titles, and [level, page or chapter, ...]. */
-    external fun outlineTitles(handle: Long): Array<String>?
-    external fun outlineLevelsAndPages(handle: Long): IntArray?
+    /** The table of contents of any book, in book order, JSON [{title,
+     *  level, locator, progress}]: a PDF's outline (page locators;
+     *  convertLocator for Reflow), an EPUB's nav or NCX, a Kindle book's
+     *  NCX, an FB2's sections, a comic's ComicInfo bookmarks; h1 and h2
+     *  headings when a reflowable book has no list. [] when there is
+     *  none. A note belongs under the last entry whose progress is at or
+     *  before its own. */
+    external fun outline(handle: Long): String?
 
     /** Frees caches (PDF content, comic page, reflow glyphs and
      *  pictures); call from onTrimMemory. 0, or -1 on error. */
@@ -163,6 +168,27 @@ object Native {
      *  background thread. < 0 on error. */
     external fun chapterScreenCount(handle: Long, chapter: Int, width: Int, height: Int,
                                     options: String?): Int
+
+    /** The pictures on screen `screen` of the laid-out unit, JSON [{id,
+     *  box: [l, t, r, b], width_px, height_px, alt, kind}]: `box` in
+     *  pixels, `width_px` x `height_px` the picture's own size (a PDF
+     *  region at 2x), `kind` "image" or "table" (a wide PDF table drawn
+     *  as a picture). For R08: a tap inside a box opens that picture. */
+    external fun picturesOnScreen(handle: Long, screen: Int): String?
+
+    /** Draws the whole picture `id` of screen `screen` fitted into
+     *  `bitmap` (top left, its shape kept, the rest cleared) at the
+     *  bitmap's size: for zoom, use a bigger bitmap (PDF regions are
+     *  drawn from the page at that scale, so 3x stays sharp). Returns
+     *  (width shl 32) or height of what was drawn; -1 on error. */
+    external fun renderPicture(handle: Long, screen: Int, id: Int, bitmap: Bitmap): Long
+
+    /** The paragraphs on screen `screen`, in reading order, JSON [{start,
+     *  end, text, box: [l, t, r, b], kind, level}]: one TalkBack node
+     *  each. `kind` is "paragraph", "heading" (`level` 1 to 6), "quote",
+     *  "list" or "picture" (its text is the alt text); a paragraph cut by
+     *  the screen's edge gives only the part on this screen. */
+    external fun paragraphsOnScreen(handle: Long, screen: Int): String?
 
     /** Positions as Longs: (block shl 32) or byte offset in the book
      *  chapter (as in a locator), snapped to syllables. hitTest, wordAt,

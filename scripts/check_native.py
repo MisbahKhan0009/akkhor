@@ -18,7 +18,8 @@ import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 KT = os.path.join(ROOT, "android", "Native.kt")
-RUST = [os.path.join(ROOT, "crates", "akkhor-android", "src", f) for f in ("lib.rs", "app.rs")]
+SRC = os.path.join(ROOT, "crates", "akkhor-android", "src")
+RUST = sorted(os.path.join(SRC, f) for f in os.listdir(SRC) if f.endswith(".rs"))
 
 # Kotlin type -> (JNI type in Rust, Java type)
 TYPES = {

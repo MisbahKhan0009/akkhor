@@ -317,6 +317,15 @@ impl Reading {
         self.weights.len()
     }
 
+    /// Progress of a place `within` (0 to 1) of the text of `chapter`,
+    /// as [`progress`](Self::progress) counts it.
+    pub(crate) fn chapter_progress(&self, chapter: usize, within: f64) -> f64 {
+        let total: u64 = self.weights.iter().sum::<u64>().max(1);
+        let before: u64 = self.weights.iter().take(chapter).sum();
+        let weight = self.weights.get(chapter).copied().unwrap_or(0);
+        ((before as f64 + weight as f64 * within.clamp(0.0, 1.0)) / total as f64).clamp(0.0, 1.0)
+    }
+
     /// The PDF pages of reflow chapter `i`.
     #[cfg(feature = "pdf")]
     pub fn chapter_pages(&self, i: usize) -> Option<Range<usize>> {

@@ -113,6 +113,33 @@ public class NativeTest {
         check(Native.searchNext(s, 2) == null, "a finished search is gone");
         Native.searchCancel(s);
 
+        // Contents, pictures and paragraphs on a screen.
+        String contents = Native.outline(h);
+        check(contents != null && contents.startsWith("[{\"title\":\"প্রথম অধ্যায়")
+              && contents.contains("\"locator\":\"akkhor:1/c2/b0/o0\"") && contents.contains("\"progress\":"),
+              "outline: " + contents);
+        int pictureScreens = Native.layoutChapter(h, 2, 720, 900, "{\"text_size\": 40}");
+        String pictures = "[]";
+        int onScreen = -1;
+        for (int i = 0; i < pictureScreens && pictures.equals("[]"); i++) {
+            pictures = Native.picturesOnScreen(h, i);
+            onScreen = i;
+        }
+        check(pictures != null && pictures.contains("\"width_px\":600") && pictures.contains("\"height_px\":300")
+              && pictures.contains("\"kind\":\"image\"") && pictures.contains("\"box\":["), "picturesOnScreen: " + pictures);
+        int pictureId = (int) field(pictures, "id");
+        check(Native.renderPicture(h, onScreen, pictureId, new Object()) == -1, "a picture needs an Android bitmap");
+        check(Native.renderPicture(h, onScreen, 9999, new Object()) == -1 && Native.lastErrorKind() == 11, "no such picture");
+        check(Native.picturesOnScreen(h, 999) == null && Native.lastErrorKind() == 7, "pictures of a screen out of range");
+        String paragraphs = Native.paragraphsOnScreen(h, 0);
+        check(paragraphs != null && paragraphs.startsWith("[{\"start\":\"akkhor:1/c2/b0/o0\"")
+              && paragraphs.contains("\"kind\":\"heading\"") && paragraphs.contains("\"level\":"), "paragraphsOnScreen: " + paragraphs);
+        String pictureParagraphs = Native.paragraphsOnScreen(h, onScreen);
+        check(pictureParagraphs != null && pictureParagraphs.contains("\"kind\":\"picture\""), "a picture is a paragraph: " + pictureParagraphs);
+        check(Native.paragraphsOnScreen(h, -1) == null, "paragraphs of a bad screen");
+        check(Native.outline(999_999) == null, "outline of a bad handle");
+        check(Native.layoutChapter(h, 0, 720, 900, "{\"text_size\": 40}") == screens, "chapter 0 again");
+
         // The same book from several threads at once.
         final long book = h;
         Thread[] ts = new Thread[6];
@@ -217,6 +244,8 @@ public class NativeTest {
         check(Native.pdfPageText(pdf, 0) != null, "pdfPageText");
         check(Native.renderPageTile(pdf, 0, 1f, 0, 0, new Object(), 16) < 0, "drawing needs an Android bitmap");
         check(Native.renderCover(pdf, new Object()) == -1, "cover needs an Android bitmap");
+        String pdfContents = Native.outline(pdf);
+        check("[]".equals(pdfContents), "a PDF without an outline: " + pdfContents);
         // Two pages, last first, as a new PDF that reads the same.
         String out = System.getProperty("java.io.tmpdir") + "/akkhor-copy.pdf";
         check(Native.pdfWritePages(pdf, new int[] {1, 0}, out) > 1000, "pdfWritePages");
@@ -257,6 +286,10 @@ public class NativeTest {
             long ks = Native.searchStart(k, "নদী");
             String kb = Native.searchNext(ks, 50);
             check(kb != null && kb.contains("\"snippet\""), b[0] + " search: " + kb);
+            String kc = Native.outline(k);
+            check(kc != null && kc.contains("\"locator\":\"akkhor:1/c1/b0/o0\""), b[0] + " outline: " + kc);
+            check(Native.paragraphsOnScreen(k, 0) != null, b[0] + " paragraphs");
+            check(Native.picturesOnScreen(k, 0) != null, b[0] + " pictures");
             Native.searchCancel(ks);
             Native.close(k);
         }
@@ -268,6 +301,9 @@ public class NativeTest {
         check(Native.renderPageTile(comic, 0, 1f, 0, 0, new Object(), 0) < 0, "comic drawing needs a bitmap");
         check(Math.abs(Native.progressOf(comic, "akkhor:1/p2/o0") - 2.0 / 3) < 1e-9, "comic progress");
         check("akkhor:1/p1/o0".equals(Native.locatorAtProgress(comic, 0.5)), "comic scrubber");
+        String bookmarks = Native.outline(comic);
+        check(bookmarks != null && bookmarks.contains("\"title\":\"Part Two\",\"level\":0,\"locator\":\"akkhor:1/p1/o0\""),
+              "comic bookmarks: " + bookmarks);
         Native.close(comic);
         // A RAR comic is named, not opened.
         java.nio.file.Path rar = java.nio.file.Files.createTempFile("akkhor", ".cbz");
