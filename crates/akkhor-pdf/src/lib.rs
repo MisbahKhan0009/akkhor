@@ -421,7 +421,13 @@ impl PdfDocument {
                 .get(page)
                 .and_then(glyphs::upright_to_display)
             {
-                block.image = Some(reflow::image_source(page, t.transform_rect_bbox(rect)));
+                let table = block.image.as_deref().is_some_and(reflow::is_table_source);
+                let rect = t.transform_rect_bbox(rect);
+                block.image = Some(if table {
+                    reflow::table_source(page, rect)
+                } else {
+                    reflow::image_source(page, rect)
+                });
             }
         }
         Ok(out)

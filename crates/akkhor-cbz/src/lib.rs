@@ -44,6 +44,9 @@ pub struct Metadata {
     pub right_to_left: bool,
     /// Page shown as the cover (0 when ComicInfo names none).
     pub cover_page: usize,
+    /// ComicInfo's bookmarks (`<Page Image="4" Bookmark="Chapter 2"/>`):
+    /// page and title, in page order. The comic's table of contents.
+    pub bookmarks: Vec<(usize, String)>,
 }
 
 /// A drawn region of a page: premultiplied RGBA8, rows packed.
@@ -98,6 +101,8 @@ impl CbzBook {
             .map(|xml| comic_info(&xml))
             .unwrap_or_default();
         metadata.cover_page = metadata.cover_page.min(pages.len() - 1);
+        metadata.bookmarks.retain(|(p, _)| *p < pages.len());
+        metadata.bookmarks.sort_by_key(|(p, _)| *p);
         let sizes = pages.iter().map(|_| OnceLock::new()).collect();
         Ok(CbzBook {
             zip,
@@ -441,6 +446,14 @@ fn comic_info(xml: &str) -> Metadata {
                         && let Some(i) = image
                     {
                         m.cover_page = i;
+                    }
+                    let bookmark = attrs
+                        .iter()
+                        .find(|(k, _)| k == "bookmark")
+                        .map(|(_, v)| v.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .filter(|b| !b.is_empty());
+                    if let (Some(i), Some(b)) = (image, bookmark) {
+                        m.bookmarks.push((i, b));
                     }
                 }
                 current = name;

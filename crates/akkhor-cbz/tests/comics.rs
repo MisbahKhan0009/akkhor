@@ -53,6 +53,10 @@ fn comic_info_and_dark_themes() {
     assert_eq!(m.language.as_deref(), Some("bn"));
     assert!(m.right_to_left);
     assert_eq!(m.cover_page, 2);
+    assert_eq!(
+        m.bookmarks,
+        [(0, "প্রথম পর্ব".to_string()), (1, "Part Two".to_string())]
+    );
     assert_eq!(book.cover_bytes().unwrap(), book.page_bytes(2).unwrap());
     // Tiles at 2x match the same area of the whole page; dark themes dim.
     let whole = book.render_page(0, 2.0, &Theme::PAPER).unwrap();

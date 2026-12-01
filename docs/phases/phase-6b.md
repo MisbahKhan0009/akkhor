@@ -112,6 +112,11 @@ stay URLs; link pixels are drawn in the link colour.
 Tests: ids and boxes match the drawn screen; a rendered picture equals
 its decoded source at its own size; PDF regions render sharp at 3x.
 
+Built: `id` is the picture's block in its book chapter, so it holds for
+any layout. `renderPicture` keeps the picture's shape inside the bitmap
+(top left) and returns the drawn size as `(width shl 32) or height`. A
+wide PDF table is marked in its image source (`pdf:...#table`).
+
 ## 6b.4 Paragraphs for TalkBack
 
 `paragraphsOnScreen(handle, screen)` → JSON list in reading order:
@@ -129,6 +134,14 @@ FB2: its sections; CBZ: ComicInfo bookmarks, else empty. A book without
 a contents list gets its headings (h1 and h2) as entries. `progress`
 lets the side bar place knots and N02 put notes under the right header
 (the last entry whose progress is at or before the note's).
+
+Built: the format-independent part is `Reading::outline` in the `akkhor`
+crate. EPUB links keep their `#id`, which places an entry inside its
+chapter; an entry sharing a chapter with the one before is placed at the
+heading with its title (MOBI and FB2 lists name only chapters). A PDF
+outline entry without a target takes the next entry's place. A PDF
+without an outline gives no entries: its headings would mean reading
+every page.
 
 ## 6b.6 Looking without opening
 
@@ -219,9 +232,9 @@ the other (review, reading specs), not for compiling.
 
 - [x] Layout options (justify off by default, margins, line height, font family, hyphenation)
 - [ ] Links: kept, drawn in the link colour with an underline, `linkAt` with targets and note text
-- [ ] Pictures on a screen, drawn full size
-- [ ] Paragraphs on a screen for TalkBack
-- [ ] One outline call for every format, with locators and progress
+- [x] Pictures on a screen, drawn full size
+- [x] Paragraphs on a screen for TalkBack
+- [x] One outline call for every format, with locators and progress (PDFs without an outline give none)
 - [ ] `peek` for protected, unsupported and damaged files
 - [x] Error codes; PDF passwords (owner passwords of RC4 PDFs not accepted: hayro checks only the user password there)
 - [ ] Fingerprints; `findQuote`

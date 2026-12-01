@@ -175,6 +175,31 @@ val inReflow = Native.convertLocator(book, "akkhor:1/p7/o120")
 end opens at the end). Progress counts EPUB chapters by their size and PDF
 chapters by their pages, places inside a chapter by text.
 
+## Contents
+
+`outline(handle)` gives the table of contents of any book, in book order:
+
+```json
+[{"title":"প্রথম অধ্যায়: সকাল","level":0,"locator":"akkhor:1/c0/b0/o0","progress":0},
+ {"title":"দ্বিতীয় অধ্যায়: হাট","level":0,"locator":"akkhor:1/c1/b0/o0","progress":0.3667}]
+```
+
+| Book | Entries |
+|---|---|
+| PDF | its outline; page locators (`convertLocator` for the Reflow view). An entry with no target takes the next entry's place |
+| EPUB | its nav, else its NCX; an `#id` in a link places the entry inside its chapter |
+| MOBI, AZW3 | its NCX |
+| FB2 | its section titles |
+| CBZ | ComicInfo bookmarks (`<Page Image="4" Bookmark="..."/>`) |
+| no list | the h1 and h2 headings of a reflowable book (level 0 and 1) |
+
+An entry that shares its chapter with the one before and has no `#id` is
+placed at the heading with its title. A PDF without an outline gives
+`[]`: finding its headings would mean reading every page. `progress` is
+what `progressOf` gives for the locator: put knots on the side bar with
+it, and file a note under the last entry whose progress is at or before
+the note's.
+
 ## Highlights, notes, copy and quote cards
 
 A range is two locators. `textOfRange(handle, start, end)` gives its text
@@ -182,6 +207,50 @@ across chapters or pages; `rectsOfRange(handle, screen, start, end)` gives
 the boxes to paint on a screen of the laid-out chapter (pixels) or on the
 PDF page (points). Boxes always cover whole syllables. A range saved in one
 view can be shown in the other with `convertLocator` on both ends.
+
+## Pictures and zoom
+
+`picturesOnScreen(handle, screen)` lists the pictures on a screen of the
+laid-out unit:
+
+```json
+[{"id":12,"box":[160,420.5,560,620.5],"width_px":600,"height_px":300,
+  "alt":"A river at dusk","kind":"image"}]
+```
+
+`box` is where the picture is drawn (pixels: left, top, right, bottom), so
+a tap inside it opens the figure view. `width_px` and `height_px` are the
+picture's own size (a PDF region at 2 pixels a point). `kind` is
+`"table"` for a wide PDF table drawn as a picture. `id` is the picture's
+block in its chapter: it stays the same for any layout of that chapter.
+
+```kotlin
+val bmp = Bitmap.createBitmap(pic.widthPx * zoom, pic.heightPx * zoom, Bitmap.Config.ARGB_8888)
+val drawn = Native.renderPicture(book, screen, pic.id, bmp)   // -1 on error
+val w = (drawn shr 32).toInt(); val h = drawn.toInt()
+```
+
+`renderPicture` draws the whole picture fitted into the bitmap (top left,
+its shape kept, the rest cleared) at the bitmap's size. A book picture is
+decoded and scaled; a PDF region is drawn from the page at the scale the
+bitmap needs, so 3x zoom is as sharp as the page. Use the drawn size to
+crop or share it.
+
+## TalkBack
+
+`paragraphsOnScreen(handle, screen)` gives one node per paragraph on a
+screen, in reading order:
+
+```json
+[{"start":"akkhor:1/c0/b0/o0","end":"akkhor:1/c0/b0/o70","text":"প্রথম অধ্যায়: অক্ষরের কথা",
+  "box":[72,96,648,174.2],"kind":"heading","level":1}]
+```
+
+`kind` is `paragraph`, `heading` (`level` 1 to 6; 0 for the others),
+`quote`, `list` or `picture`. A paragraph cut by the screen's edge gives
+only the part on this screen (its `start` or `end` is where the screen
+cuts it). A picture's `text` is its alt text. `box` covers the
+paragraph's lines on this screen; give it to the node's bounds.
 
 ## Read aloud
 

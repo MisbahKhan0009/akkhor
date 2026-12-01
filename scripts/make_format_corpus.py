@@ -219,7 +219,7 @@ def save(img, fmt):
 def comics():
     """Two comics: one with every picture format and junk entries, names
     that sort wrongly as text and a double-page spread; a manga with
-    ComicInfo (right to left, front cover not first)."""
+    ComicInfo (right to left, front cover not first, two bookmarks)."""
     pages = [("p1.jpg", "JPEG", 400, 600), ("p2.png", "PNG", 400, 600), ("p3.webp", "WEBP", 400, 600),
              ("p10.jpg", "JPEG", 800, 600), ("p11.gif", "GIF", 400, 600)]
     with zipfile.ZipFile(f"{OUT}/mixed.cbz", "w") as z:
@@ -230,7 +230,8 @@ def comics():
             z.writestr(name, save(comic_page(name, w, h, (40 + 30 * i, 60, 110)), fmt))
     info = ('<?xml version="1.0"?><ComicInfo><Title>নদীর গল্প</Title><Series>অক্ষর কমিক</Series><Number>3</Number>'
             '<Writer>লেখক এক, Writer Two</Writer><LanguageISO>bn</LanguageISO><Manga>YesAndRightToLeft</Manga>'
-            '<Pages><Page Image="0" Type="Story"/><Page Image="2" Type="FrontCover"/></Pages></ComicInfo>')
+            '<Pages><Page Image="0" Type="Story" Bookmark="প্রথম পর্ব"/><Page Image="1" Bookmark="Part  Two"/>'
+            '<Page Image="2" Type="FrontCover"/></Pages></ComicInfo>')
     with zipfile.ZipFile(f"{OUT}/manga.cbz", "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("ComicInfo.xml", info)
         for n in range(1, 4):

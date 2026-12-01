@@ -41,9 +41,13 @@ mod flowbook;
 pub mod info;
 pub mod json;
 #[cfg(feature = "flow")]
+pub mod outline;
+#[cfg(feature = "flow")]
 pub mod parts;
 #[cfg(feature = "flow")]
 pub mod reading;
+#[cfg(feature = "flow")]
+pub mod screen;
 #[cfg(feature = "flow")]
 pub mod search;
 
@@ -51,6 +55,8 @@ pub mod search;
 pub use flowbook::FlowBook;
 #[cfg(feature = "flow")]
 pub use info::{BookInfo, Cover};
+#[cfg(feature = "flow")]
+pub use outline::OutlineEntry;
 #[cfg(feature = "flow")]
 pub use reading::{Locator, Reading, Unit};
 

@@ -34,7 +34,16 @@ pub struct TocEntry {
     pub title: String,
     /// Full path inside the archive (fragment removed).
     pub href: String,
+    /// The element id after `#` in the link, if any.
+    pub fragment: Option<String>,
     pub depth: u8,
+}
+
+/// The id after `#` in an href, decoded.
+fn fragment(href: &str) -> Option<String> {
+    href.split_once('#')
+        .map(|(_, f)| percent_decode(f))
+        .filter(|f| !f.is_empty())
 }
 
 pub struct EpubBook {
@@ -402,6 +411,7 @@ fn parse_nav(html: &str, dir: &str) -> Vec<TocEntry> {
                         out.push(TocEntry {
                             title: title.split_whitespace().collect::<Vec<_>>().join(" "),
                             href: join_path(dir, &percent_decode(&h)),
+                            fragment: fragment(&h),
                             depth: list_depth.saturating_sub(1),
                         });
                     }
@@ -439,6 +449,7 @@ fn parse_ncx(xml: &str, dir: &str) -> Vec<TocEntry> {
                         out.push(TocEntry {
                             title: title.trim().to_string(),
                             href: join_path(dir, &percent_decode(&src)),
+                            fragment: fragment(&src),
                             depth: depth.saturating_sub(1),
                         });
                     }

@@ -51,9 +51,25 @@ pub fn image_source(page: usize, r: Rect) -> String {
     format!("pdf:{page}:{:.1},{:.1},{:.1},{:.1}", r.x0, r.y0, r.x1, r.y1)
 }
 
-/// Parses an image source written by [`image_source`].
+/// Ends the source of a wide table shown as a picture.
+const TABLE_MARK: &str = "#table";
+
+/// The source of a wide table shown as a picture: an [`image_source`]
+/// marked as a table, so the app can call it one.
+pub fn table_source(page: usize, r: Rect) -> String {
+    format!("{}{TABLE_MARK}", image_source(page, r))
+}
+
+/// Whether an image source names a table ([`table_source`]).
+pub fn is_table_source(s: &str) -> bool {
+    s.starts_with("pdf:") && s.ends_with(TABLE_MARK)
+}
+
+/// Parses an image source written by [`image_source`] or
+/// [`table_source`].
 pub fn parse_image_source(s: &str) -> Option<(usize, Rect)> {
     let rest = s.strip_prefix("pdf:")?;
+    let rest = rest.strip_suffix(TABLE_MARK).unwrap_or(rest);
     let (page, coords) = rest.split_once(':')?;
     let v: Vec<f64> = coords
         .split(',')
@@ -294,7 +310,7 @@ impl Building {
             }
         } else {
             let k = self.new_block(FlowKind::Image, BlockStyle::default());
-            self.blocks[k].image = Some(image_source(page, rect.inflate(2.0, 2.0)));
+            self.blocks[k].image = Some(table_source(page, rect.inflate(2.0, 2.0)));
             for row in &t.rows {
                 for lines in row {
                     for &l in lines {
@@ -606,5 +622,8 @@ mod tests {
             Some((7, Rect::new(10.0, 20.5, 300.0, 400.0)))
         );
         assert_eq!(parse_image_source("chapter1/img.png"), None);
+        let t = table_source(7, Rect::new(10.0, 20.5, 300.0, 400.0));
+        assert!(is_table_source(&t) && !is_table_source(&s));
+        assert_eq!(parse_image_source(&t), parse_image_source(&s));
     }
 }
