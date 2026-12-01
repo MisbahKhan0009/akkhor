@@ -145,6 +145,12 @@ fn passwords_damage_and_unknown_files_are_reported() {
     let p = bytes(b"\x00\x01\x02\x03 binary", "x.bin");
     assert_eq!((p.format, p.error), (None, ErrorKind::UnknownFormat));
     assert!(p.to_json().starts_with("{\"format\":null,"));
+    assert!(!p.supported);
+    // An empty file named as a book is a damaged book, not an unknown one.
+    for name in ["empty.epub", "cut.pdf", "x.fb2.zip"] {
+        let p = bytes(b"", name);
+        assert_eq!(p.error, ErrorKind::Damaged, "{name}");
+    }
     assert!(peek(path("no/such/book.epub")).is_err());
     // Hostile files found by fuzzing: an answer, never a panic.
     for f in std::fs::read_dir(path("corpus/fuzz")).unwrap().flatten() {

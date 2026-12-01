@@ -111,7 +111,7 @@ pub fn peek_source(source: Source, name: Option<&str>) -> Peek {
         return p;
     }
     let Some(format) = sniff(source.bytes(), name) else {
-        return Peek::new(None).failed(&Error::UnknownFormat);
+        return Peek::new(None).failed(&crate::unrecognised(name));
     };
     let p = Peek::new(Some(code(format)));
     match format {

@@ -225,7 +225,7 @@ can follow.
 | 6 | In part. (e) fixed: a second export to the same path is refused while the first runs. (a) to (d) are documented edge cases for A5; the app deletes stale `*.part` files at start-up. |
 | 7 | Fixed after the review: cancel and close set a flag and never wait; the running step cleans up. This also covers 6 (a): a cancel during the last step removes the finished file. |
 | 8 | Open, for Phase 8 hardening. |
-| 9 | Fixed in part: an unknown format is `supported: false`. An empty file named `.epub` still reports kind 9. |
+| 9 | Fixed: an unknown format is `supported: false`; an empty or cut file whose name says it is a book (`.epub`, `.pdf` and so on) is kind 1, damaged, in `peek` and at open. |
 | 10, 11 | Open, for A4 with the batch call. |
 | 12 | Fixed. The PDF `/ID` step is gone before any app stores fingerprints: the value is now FNV-1a 64 of the size and the first and last 64 KB only. |
 | 13 | Fixed in part (fingerprint and estimate wording). PDF peek opening the document and the 40 MP cover limit are left for Phase 8. |

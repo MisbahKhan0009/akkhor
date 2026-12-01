@@ -184,7 +184,7 @@ pub fn open_source_with_password(
     if let Some((_, what, _)) = unsupported(source.bytes(), name) {
         return Err(Error::Unsupported(what));
     }
-    let format = sniff(source.bytes(), name).ok_or(Error::UnknownFormat)?;
+    let format = sniff(source.bytes(), name).ok_or_else(|| unrecognised(name))?;
     match format {
         #[cfg(feature = "pdf")]
         Format::Pdf => Ok(Book::Pdf(akkhor_pdf::PdfDocument::open_with_password(
@@ -208,5 +208,19 @@ pub fn open_source_with_password(
         Format::Cbz => Ok(Book::Cbz(akkhor_cbz::CbzBook::open(source)?)),
         #[allow(unreachable_patterns)]
         other => Err(Error::FormatDisabled(other)),
+    }
+}
+
+/// Why a file's bytes name no format: damaged when its name says it is a
+/// book of a known kind (an empty or cut `.epub`), else unknown.
+pub(crate) fn unrecognised(name: Option<&str>) -> Error {
+    let name = name.unwrap_or("").to_ascii_lowercase();
+    let known = [
+        ".pdf", ".epub", ".txt", ".mobi", ".azw", ".azw3", ".prc", ".fb2", ".fb2.zip", ".cbz",
+    ];
+    if known.iter().any(|e| name.ends_with(e)) {
+        Error::malformed("the file is empty or cut short")
+    } else {
+        Error::UnknownFormat
     }
 }
