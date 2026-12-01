@@ -254,7 +254,8 @@ value of `setThemeColors`) with a thin underline. On a tap, ask
   its target is marked as a note, or when its text is a short marker
   such as `12`, `[3]` or `*` and it leads to a place found in the book
   that is not a heading.
-- A linked picture is not reported yet; only links on text are.
+- A tap on a linked picture reports its link too (its `start` and `end`
+  cover the picture's alt text).
 - Every format resolves its own links: EPUB file paths and ids, MOBI 7
   `filepos`, AZW3 `kindle:pos` and FB2 ids. Calibre's FB2 writer drops
   links, so FB2 files made by Calibre have none.

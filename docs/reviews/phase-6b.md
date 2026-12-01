@@ -120,7 +120,7 @@ Fixed in `c9593dd` unless noted.
 | 8 | Fixed. ARIA `note` no longer marks a note; one letter, not two, is a marker; a marker makes a note only when its target is found and is not a heading. |
 | 9 | Fixed. Links resolved through a map; targets de-duplicated with a set; `checked_add`. |
 | 10 | Fixed. Only http, https, mailto and tel are "external"; other schemes come back as "unsupported". |
-| 11 | Open. Documented: a linked picture is not reported yet. |
+| 11 | Fixed after the review (`linkAt` reports a tap on a linked picture). |
 | 12 | Documented in the API doc (clamping at unit edges, search across a cut). |
 | 13 | In part. The space search window is 4 KB; pictures are never cut. Snapping a rare fallback cut to a cluster boundary is left for Phase 7. |
 | 14 | Open, for the app phase that adds figure zoom (A5): draw straight into the bitmap and cap the size. |

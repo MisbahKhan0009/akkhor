@@ -372,11 +372,23 @@ impl Builder {
                     .anchors
                     .extend(own.into_iter().map(|(id, _)| (id, at)));
                 let alt = get("alt").unwrap_or_default();
+                // A picture inside a link leads where the link does.
+                let links = self
+                    .open_links
+                    .last()
+                    .map(|(_, _, href, note)| LinkSpan {
+                        start: 0,
+                        end: alt.len(),
+                        href: href.clone(),
+                        note: *note,
+                    })
+                    .into_iter()
+                    .collect();
                 self.doc.blocks.push(Block {
                     kind: BlockKind::Image,
                     text: alt,
                     spans: Vec::new(),
-                    links: Vec::new(),
+                    links,
                     style: block,
                     image: Some(src),
                 });
@@ -705,6 +717,15 @@ mod tests {
         assert_eq!(doc.blocks[5].links[0].end, 8, "link covers the whole text");
         assert_eq!(doc.anchor("last"), Some(Position::new(5, 8)));
         assert_eq!(doc.anchor("nope"), None);
+        // A linked picture carries its link.
+        let d =
+            Document::from_html("<p><a href='ch2.xhtml'><img src='next.png' alt='Next'/></a></p>");
+        let pic = d
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Image)
+            .unwrap();
+        assert_eq!(pic.links[0].href, "ch2.xhtml");
         // A space after a link stays between the words.
         let d = Document::from_html("<p><a href='#x'>one </a>two</p>");
         assert_eq!(d.blocks[0].text, "one two");

@@ -257,7 +257,7 @@ object Native {
      *  app should not open), `start`/
      *  `end` the link's own text, `note` the target's text (up to 1,000
      *  characters) when the link is a footnote, for a pop-up. Taps within
-     *  24 px of a link on its line count. */
+     *  24 px of a link on its line count, and taps on a linked picture. */
     external fun linkAt(handle: Long, page: Int, x: Float, y: Float): String?
     external fun selectionRects(handle: Long, page: Int, start: Long, end: Long): FloatArray
     external fun textBetween(handle: Long, start: Long, end: Long): String?

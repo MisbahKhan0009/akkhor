@@ -1180,11 +1180,34 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_linkAt(
                     }
                 }
             }
+            // A tap on a linked picture.
+            if best.is_none() {
+                for img in &p.images {
+                    let inside = x >= img.x
+                        && x <= img.x + img.width
+                        && y >= img.y
+                        && y <= img.y + img.height;
+                    let linked = flow
+                        .part
+                        .doc
+                        .blocks
+                        .get(img.block)
+                        .is_some_and(|b| !b.links.is_empty());
+                    if inside && linked {
+                        best = Some((0.0, img.block, 0));
+                    }
+                }
+            }
             let Some((_, b, at)) = best else {
                 return Ok(None);
             };
             let block = &flow.part.doc.blocks[b];
-            let Some(link) = block.links.iter().find(|l| l.start <= at && at < l.end) else {
+            let picture = block.kind == akkhor::flow::BlockKind::Image;
+            let Some(link) = block
+                .links
+                .iter()
+                .find(|l| (l.start <= at && at < l.end) || (picture && l.start == at))
+            else {
                 return Ok(None);
             };
             let text = &block.text[link.start..link.end];
