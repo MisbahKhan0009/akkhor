@@ -261,7 +261,11 @@ const STEP_BYTES: usize = 4 << 20;
 /// Exports in progress by id, with their book's handle (read without
 /// locking the export, so closing a book never waits on the table).
 #[cfg(feature = "pdf-write")]
-type Running = (jlong, Arc<Mutex<Export>>);
+type Running = (
+    jlong,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<Mutex<Export>>,
+);
 #[cfg(feature = "pdf-write")]
 static EXPORTS: Mutex<BTreeMap<jlong, Running>> = Mutex::new(BTreeMap::new());
 #[cfg(feature = "pdf-write")]
@@ -342,7 +346,14 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_pdfWriteStart(
             part,
             path,
         };
-        exports().insert(id, (h, Arc::new(Mutex::new(export))));
+        exports().insert(
+            id,
+            (
+                h,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Arc::new(Mutex::new(export)),
+            ),
+        );
         Ok(id)
     })
 }
@@ -358,7 +369,7 @@ pub extern "system" fn Java_dev_akkhor_Native_pdfWriteNext(
     id: jlong,
 ) -> jfloat {
     guard(-1.0, || {
-        let (_, export) = exports()
+        let (_, cancelled, export) = exports()
             .get(&id)
             .cloned()
             .ok_or("no such export (finished or cancelled)")?;
@@ -382,6 +393,16 @@ pub extern "system" fn Java_dev_akkhor_Native_pdfWriteNext(
             }
             Ok(done)
         })();
+        // Cancelled while this step ran: nothing is kept, even a file the
+        // step has just finished.
+        if cancelled.load(Ordering::Relaxed) {
+            e.discard();
+            if matches!(step, Ok(true)) {
+                let _ = std::fs::remove_file(&e.path);
+            }
+            exports().remove(&id);
+            return Err(Fail::new(akkhor::ErrorKind::Cancelled, "export cancelled"));
+        }
         match step {
             Ok(done) => {
                 if done {
@@ -407,9 +428,13 @@ pub extern "system" fn Java_dev_akkhor_Native_pdfWriteNext(
 pub extern "system" fn Java_dev_akkhor_Native_pdfWriteCancel(_: *mut JNIEnv, _: jclass, id: jlong) {
     guard((), || {
         let removed = exports().remove(&id);
-        if let Some((_, export)) = removed {
-            // Waits for a step running on another thread.
-            export.lock().unwrap_or_else(|e| e.into_inner()).discard();
+        if let Some((_, cancelled, export)) = removed {
+            // A step running on another thread sees the flag when it ends
+            // and cleans up; cancelling never waits for it.
+            cancelled.store(true, Ordering::Relaxed);
+            if let Ok(mut e) = export.try_lock() {
+                e.discard();
+            }
         }
         Ok(())
     })
@@ -423,13 +448,16 @@ pub fn forget_jobs(h: jlong) {
             let mut all = exports();
             let ids: Vec<jlong> = all
                 .iter()
-                .filter(|(_, (book, _))| *book == h)
+                .filter(|(_, (book, _, _))| *book == h)
                 .map(|(id, _)| *id)
                 .collect();
             ids.iter().filter_map(|id| all.remove(id)).collect()
         };
-        for (_, export) in gone {
-            export.lock().unwrap_or_else(|e| e.into_inner()).discard();
+        for (_, cancelled, export) in gone {
+            cancelled.store(true, Ordering::Relaxed);
+            if let Ok(mut e) = export.try_lock() {
+                e.discard();
+            }
         }
     }
     let _ = h;

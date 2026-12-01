@@ -223,7 +223,7 @@ can follow.
 | 4 | In part. Context is capped at 200 characters a side; the docs say to call `findQuote` on a second handle on a background thread. A batch call for re-anchoring many highlights (X11) is planned with the app's A4 phase, when its shape is known. |
 | 5 | Documented: background thread, debounced. A per-page cache is left for the app's A5 phase if the phone shows it is needed. |
 | 6 | In part. (e) fixed: a second export to the same path is refused while the first runs. (a) to (d) are documented edge cases for A5; the app deletes stale `*.part` files at start-up. |
-| 7 | Open, for A5 (a cancel flag checked between pages). |
+| 7 | Fixed after the review: cancel and close set a flag and never wait; the running step cleans up. This also covers 6 (a): a cancel during the last step removes the finished file. |
 | 8 | Open, for Phase 8 hardening. |
 | 9 | Fixed in part: an unknown format is `supported: false`. An empty file named `.epub` still reports kind 9. |
 | 10, 11 | Open, for A4 with the batch call. |

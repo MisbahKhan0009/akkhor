@@ -192,7 +192,9 @@ object Native {
      *  partial file is deleted). Call it again until 1, off the UI thread. */
     external fun pdfWriteNext(export: Long): Float
 
-    /** Stops an export and deletes its partial file; harmless after 1. */
+    /** Stops an export and deletes its partial file; harmless after 1.
+     *  Never waits: a step running on another thread ends, sees the cancel
+     *  and deletes what it wrote, even a file it has just finished. */
     external fun pdfWriteCancel(export: Long)
 
     // --- reflowed text (EPUB, TXT, PDF reflow) -------------------------
