@@ -3,12 +3,11 @@
 //! changed, without reading the whole file. Two reads of 64 KB, well under
 //! a millisecond.
 //!
-//! FNV-1a 64 over, in order: the file's size as 8 bytes (little endian);
-//! the whole file when it is at most 128 KB, else its first and its last
-//! 64 KB; and, for a PDF, the first string of its trailer's `/ID` (the
-//! bytes between its delimiters as they stand in the file), looked for in
-//! the last 64 KB, then in the first (a linearized file's first trailer).
-//! Shown as 16 lowercase hex digits.
+//! FNV-1a 64 over, in order: the file's size as 8 bytes (little endian),
+//! then the whole file when it is at most 128 KB, else its first and its
+//! last 64 KB. Shown as 16 lowercase hex digits. Simple on purpose, so
+//! another program (a desktop sync) can compute the same value. Only
+//! regular files have one: a pipe has no size to trust.
 
 use std::fs::File;
 use std::path::Path;
@@ -41,7 +40,14 @@ pub fn of_bytes(bytes: &[u8]) -> u64 {
 /// file's own position is left alone, so a descriptor another part of the
 /// app is reading is not disturbed).
 pub fn of_file(file: &File) -> std::io::Result<u64> {
-    let size = file.metadata()?.len();
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file (a pipe or socket has no size to fingerprint)",
+        ));
+    }
+    let size = meta.len();
     if size <= 2 * SPAN as u64 {
         let mut all = vec![0; size as usize];
         read_at(file, &mut all, 0)?;
@@ -83,46 +89,7 @@ fn finish(size: u64, head: &[u8], tail: &[u8]) -> u64 {
     h.feed(&size.to_le_bytes());
     h.feed(head);
     h.feed(tail);
-    let is_pdf = head[..head.len().min(1024)]
-        .windows(5)
-        .any(|w| w == b"%PDF-");
-    if is_pdf {
-        let last = if tail.is_empty() { head } else { tail };
-        if let Some(id) = pdf_id(last).or_else(|| pdf_id(head)) {
-            h.feed(id);
-        }
-    }
     h.0
-}
-
-/// The first string of the last `/ID [<...> <...>]` in `b`: the bytes
-/// between `<` and `>` (or `(` and `)`).
-fn pdf_id(b: &[u8]) -> Option<&[u8]> {
-    let mut end = b.len();
-    while let Some(at) = b[..end].windows(3).rposition(|w| w == b"/ID") {
-        end = at;
-        let rest = &b[at + 3..];
-        let mut i = 0;
-        while rest.get(i).is_some_and(|c| c.is_ascii_whitespace()) {
-            i += 1;
-        }
-        if rest.get(i) != Some(&b'[') {
-            continue;
-        }
-        i += 1;
-        while rest.get(i).is_some_and(|c| c.is_ascii_whitespace()) {
-            i += 1;
-        }
-        let close = match rest.get(i) {
-            Some(b'<') => b'>',
-            Some(b'(') => b')',
-            _ => continue,
-        };
-        let body = &rest[i + 1..];
-        let len = body.iter().take(512).position(|&c| c == close)?;
-        return Some(&body[..len]);
-    }
-    None
 }
 
 #[cfg(test)]
@@ -140,14 +107,15 @@ mod tests {
         assert_eq!(h.0, 0x8594_4171_f739_67e8);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn finds_a_pdf_id() {
-        let t = b"trailer\n<< /Size 9 /ID [<0A1B2C> <FFEE>] >>\nstartxref";
-        assert_eq!(pdf_id(t), Some(&b"0A1B2C"[..]));
-        let t = b"/ID[(abc)(def)] /ID /Other";
-        assert_eq!(pdf_id(t), Some(&b"abc"[..]));
-        assert_eq!(pdf_id(b"/IDentity /ID"), None);
-        assert_eq!(pdf_id(b""), None);
+    fn pipes_have_no_fingerprint() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        use std::io::Write;
+        writer.write_all(b"some book").unwrap();
+        drop(writer);
+        let file = File::from(std::os::fd::OwnedFd::from(reader));
+        assert!(of_file(&file).is_err());
     }
 
     #[test]

@@ -1,4 +1,6 @@
-# Review: Phase 6b, first half (parts, links, pictures, paragraphs, outline)
+# Review: Phase 6b
+
+## First half: parts, links, pictures, paragraphs, outline
 
 Date: 2026-12-02. Scope: commits `759e6c0..2fe0038` (6b.7, 6b.10, 6b.1,
 6b.11, 6b.3 to 6b.5, 6b.2; the last commit only changes the phone bench).
@@ -126,5 +128,104 @@ Fixed in `c9593dd` unless noted.
 | 16 | Fixed (wording of `rectsOfRange`, `chapterScreenCount`, `count`, and the plan's version example). |
 | 17 | Fixed. The build script asks git for its paths, so worktrees work. |
 
-The second half of 6b (peek, fingerprints, quotes, PDF export) has its
-own review below once written.
+
+## Second half: peek, fingerprints, quotes, PDF export
+
+Date: 2026-12-02. Scope: commit `3dcfbe7` (6b.6, 6b.8, 6b.9), checked
+again against `HEAD` (`69dec8a`): the later fix commit `c9593dd` does not
+touch peek, fingerprints, quotes or the export, so every finding below
+still applies there. Method: line-by-line reading against the plan
+(`docs/phases/phase-6b.md` 6b.6, 6b.8, 6b.9), `android/Native.kt` and
+`docs/api/android.md`; suspicions checked with throwaway tests in a copy
+of the commit under `/tmp` (debug builds, so timings are relative, not
+release numbers) and the JVM interface test. Nothing in the repo was
+changed.
+
+Severity: 🔴 bug that breaks users (wrong output, crash, hang, abort) · 🟠
+should fix in 6b · 🟡 minor or later.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| Own tests | `akkhor` `tests/library.rs` 7 of 7 pass; `scripts/check_native.py` passes (73 calls); `NativeTest` "all calls behaved" |
+| Hostile peek, throwaway | 10 corpus files (DRM EPUB and Kindle, AZW3, MOBI 7, FB2, CBZ, PDF, AES PDF) cut at 150 lengths plus the first 100 bytes, each with and without a flipped byte: 5,044 `peek_source` + `peek_cover` runs, 0 panics, slowest 0.88 s (debug) |
+| Zip bomb, throwaway EPUB | 255 KB file whose `container.xml` inflates to 250 MB: `peek` takes 0.95 s and peak memory rises from 9 MB to 364 MB; reported as a readable EPUB |
+| Fingerprint of a pipe | two pipes holding different bytes give the same value, `a8c7f832281a39c5`, which is also the fingerprint of an empty file |
+| Fingerprint, path vs fd | same function (`of_file`) for both; position left alone (own test); 128 KB edge consistent between `of_bytes` and `of_file` |
+| PDF export, 2000-page PDF | `write_size` 731,123 = bytes written; progress monotonic over 250 steps, ends at exactly 1. Estimate 2.9 s, full write 2.9 s (second run, debug): the estimate costs as much as the copy |
+| `findQuote`, 24 MB synthetic EPUB (200 chapters) | unique quote 0.72 s (debug); a common word (48,000 hits) with 40-character context 1.3 s, with 700-character context 14 s |
+| Quote offsets | trailing line break, across paragraphs, empty paragraphs between blocks: start and end locators valid and `textOfRange` gives the quote back |
+| Big FB2 peek | 40 MB FB2: 45 ms, peak memory +80 MB (the whole file decoded) |
+| Protected content | MOBI `text()` refuses when `protected`; EPUB peek reads only `container.xml`, the OPF and `encryption.xml`; `drm-cover.epub` (cover listed as encrypted) gives `has_cover: false` and no cover |
+| Export locks | table lock is never held while taking an export lock; no deadlock path found between `pdfWriteNext`, `pdfWriteCancel`, `close` and the book lock |
+| Em dashes | none in the changed docs, `Native.kt` or code comments |
+
+### Findings
+
+| # | Where | Finding | Sev. | Status |
+|---|---|---|---|---|
+| 1 | `fingerprint.rs:43-55` (`of_file`), used by `library.rs:93` (`fingerprintFd`) | **Every non-regular descriptor gets the same fingerprint.** `of_file` trusts `fstat` size; a pipe or socket reports 0, so it hashes nothing and returns the empty-file value. Android `ContentResolver.openFileDescriptor` can hand out pipes (streamed or virtual documents, some cloud and network providers). The app is then told that all such books are one file: X06 marks them as duplicates, and X04 relinks a moved book's notes to the wrong file. No error is raised. | 🟠 | Confirmed (two pipes, different bytes, one value). Fix: fail with kind 10 (or 11) unless `metadata.is_file()`; optionally read a pipe to the end only if the caller asks. Test with `std::io::pipe()`. |
+| 2 | `akkhor-epub/src/lib.rs:84,94,396` (`read_package`, `encryption`), `akkhor-core/src/zip.rs:29,167` | **A tiny hostile EPUB makes a library scan allocate about 360 MB.** Peek inflates `container.xml`, the OPF and `encryption.xml` up to the zip reader's 256 MB entry limit (`c9593dd` caps the claimed size at 1032 x compressed, which a 250 KB bomb still meets). Peek runs on every file a scan finds, without the user choosing the book, on a phone with 4 GB shared. An OPF bomb would also be tokenized in full. | 🟠 | Confirmed (255 KB file: 364 MB peak, 0.95 s debug). Fix: a `read_limited(name, max)` for metadata files (8 MB is generous for an OPF; 1 MB for `container.xml` and `encryption.xml`), used by peek and open; add the file to `robustness.rs`. |
+| 3 | `library.rs:60-71`, `Native.kt` `renderPeekCover` | **No descriptor version of `renderPeekCover`.** `peek` has `peekFd`, but the cover takes only a path. Books the app gets through the system file picker (content URIs, no path) cannot show their cover on X01 (DRM) or X10 (password) or in a scan of unopened files, which is what 6b.6 is for. | 🟠 | Confirmed by reading. Fix: `renderPeekCoverFd(fd, name, bitmap)` through `source_of_fd` and `peek_cover`; add it to the JVM test. |
+| 4 | `quote.rs:41-125`, `library.rs:122` | **`findQuote` scans the whole book under the book's lock, once per quote.** It reads and folds every chapter (or every PDF page's text) while holding the handle lock, so a page turn on the render thread waits for the whole scan, and the reading cache ends on the book's last chapters (the shown chapter is reloaded afterwards). X11 re-anchors every highlight of a changed file, so 200 highlights are 200 full scans. There is no cancel. Context length is also unbounded: each hit folds about 4x the context's bytes, so a long stored context on a common word is very slow. | 🟠 | Confirmed: 0.72 s per quote on a 24 MB EPUB, 14 s for a common word with 700-character context (debug). Fix: a batch call (`findQuotes(handle, json)` that folds each chapter once and checks every quote), or a cached folded text per chapter; cap `before`/`after` at about 200 characters; document "on a second handle" as for page counting. |
+| 5 | `library.rs:201` (`pdfEstimateSize`), `write.rs` (`write_size`), `Native.kt` | **The exact estimate costs as much as the export, and the docs invite calling it on the UI thread.** It walks every object of the chosen pages (only stream bytes are skipped) under the book's lock; `Native.kt` says "for the page range screen" with no thread advice, and S08 recomputes it on every range change. | 🟠 | Confirmed: 2,000 pages, estimate 2.9 s, write 2.9 s (debug). Fix: say "off the UI thread, debounce" in `Native.kt` and the API doc; better, keep per-page object sets (or per-object sizes) from the first estimate so later ranges are a union over a cached table. |
+| 6 | `library.rs:291-350` (`pdfWriteNext`, `pdfWriteCancel`), `:260-282` (`pdfWriteStart`) | Edge cases leave files behind. (a) A cancel that arrives while the last step runs waits for it; the step has already moved the file to `path`, so the user cancels but a complete file stays. (b) `close` between `with_pdf` and `exports().insert` in `pdfWriteStart` misses the new export: its `.part` stays until the app calls `pdfWriteNext` or `pdfWriteCancel` on an id it may have dropped. (c) A process kill leaves `path.part` forever. (d) Two threads calling `pdfWriteNext` on one id: the second gets -1 "export cancelled" after the first finished. (e) `File::create` truncates an existing `path.part`, so two exports to one path corrupt each other. | 🟡 | By reading. Fix: in cancel, delete `path` too when the export finished under it and the caller cancelled; in start, check the handle is still registered after inserting (or insert under the table lock first); document "delete `*.part` in the export folder at start-up"; open the part file with `create_new`. |
+| 7 | `library.rs:348,368`, comment at `:240-241` | `pdfWriteCancel` and `close` wait on the export's lock, so either one blocks for up to a whole step (8 pages or 4 MB plus a disk write). The comment at `:240-241` promises only that closing never waits on the table, but it does wait on the export; `close` and cancel are usually called on the UI thread. | 🟡 | By reading. Fix: an `AtomicBool` cancel flag checked between pages, set without the lock, and delete the part file from the step that sees it; widen the comment to say what close waits for. |
+| 8 | `peek.rs:169`, `akkhor-fb2/src/lib.rs:80,88` | FB2 peek opens the whole book: a plain FB2 is decoded in full into a `String`, an FB2.ZIP is inflated in full. The plan and API doc say "an FB2's description". | 🟡 | Confirmed: 40 MB FB2, +80 MB peak. Fix: decode only up to `</description>` (or the first 256 KB) for peek; for FB2.ZIP inflate with a small limit. |
+| 9 | `peek.rs:41-53`, `:111-113` | A file of unknown format says `"supported": true` with `"format": null, "error": 9`; an app that checks `supported` for X03 does not show it. An empty file named `.epub` gives kind 9 (unknown), not 1 (damaged). | 🟡 | Confirmed. Fix: `supported = false` for `UnknownFormat`; treat an empty or truncated file whose name names a known format as damaged; update the field table. |
+| 10 | `quote.rs:127-139` (`choose`) | A quote found once is returned whatever its context, with no sign of how well it matched. When the highlighted passage was deleted and the same short phrase appears once elsewhere, the highlight silently moves there. | 🟡 | By design (documented); fix: add the matched context characters (or a 0 to 1 score) to the JSON so the app can mark doubtful re-anchors. |
+| 11 | `quote.rs:150-158` (`context_score`) | The window is `2n+16` bytes of original text for `n` folded bytes of context; text that folds a lot (soft hyphens in every word, runs of spaces, ZWJ/ZWNJ) can make the window shorter than the context, capping every candidate's score equally and turning a clear winner into a tie (null). | 🟡 | Plausible. Fix: grow the window until the folded lead is at least the context's length (or fold the chapter once and score on folded offsets). |
+| 12 | `fingerprint.rs:81-125` | The PDF `/ID` step adds nothing: the ID is looked for only inside the bytes already hashed (last or first 64 KB). It only makes the algorithm harder to reproduce elsewhere (a desktop sync, a server), and the `?` in `pdf_id` stops at the first `/ID` without a closing delimiter instead of trying an earlier one. | 🟡 | By reading. Fix: drop the `/ID` step before any fingerprint is stored by an app (changing it later invalidates stored values), or read `/ID` from the real trailer; fix the doc sentence. |
+| 13 | `Native.kt` `peek`, `docs/api/android.md` "Files the library has not opened", `peek.rs:119`, `:229-251` | Doc drift: `peek`/`peekFd` also return null with kind 11 (null path, negative fd); PDF peek is a full `PdfDocument::open`, password key derivation included (236 to 312 ms debug on the AES-256 corpus files), not "trailer only"; peek covers decode up to 40 MP (160 MB of pixels) where `renderCover` stops at 16 MP; `peekFd` without `name` reports an EPUB whose `mimetype` is not first as `cbz`. | 🟡 | Confirmed by reading and timing. Fix the wording; use the 16 MP limit for EPUB and Kindle covers in `peek_cover`. |
+
+### Test gaps
+
+- No hostile metadata test: zip bombs in `container.xml`, the OPF or
+  `encryption.xml` (finding 2), and no MOBI with a huge EXTH in the peek
+  path; the robustness corpus only covers files that already existed.
+- No `fingerprintFd` test on a pipe or socket (finding 1), and no test
+  that `fingerprint(path)` equals `fingerprintFd(fd)` for the same file
+  through JNI.
+- No concurrency tests for the export: `pdfWriteCancel` or `close` on one
+  thread while `pdfWriteNext` runs on another, cancel during the last
+  step, two `pdfWriteNext` on one id (finding 6).
+- No test of `pdfWriteNext` on a write failure (a read-only folder, a
+  full disk) showing the part file removed.
+- `findQuote`: no test across a picture block, with ties broken by
+  partial context, on text with soft hyphens (finding 11), on a PDF quote
+  joined across a hyphenated line end, or of its cost on a large book.
+- `renderPeekCover` is only called with a non-bitmap in the JVM test;
+  the Rust test covers the cover choice, not the drawing.
+- `peek` of an unknown or empty file is not checked for `supported`
+  (finding 9).
+
+### Verdict
+
+The core logic is sound: peek never reads text or decrypts, it survived
+5,044 damaged inputs without a panic, the export state machine writes the
+same bytes as the one-shot copy, its estimate is exact, its progress is
+monotonic and ends at exactly 1, and quote locators are right in book
+chapter terms. Nothing found breaks users outright. Before the interface
+is frozen, fix the silent fingerprint of non-regular descriptors (1),
+bound metadata reads in peek (2), add `renderPeekCoverFd` (3), and give
+quotes and the estimate a cost the app can live with (4, 5); the rest
+can follow.
+
+
+### What was done about each finding
+
+| # | Outcome |
+|---|---|
+| 1 | Fixed. A fingerprint needs a regular file; a pipe or socket is kind 10. Test with `std::io::pipe`. |
+| 2 | Fixed. `container.xml` and `encryption.xml` are read up to 1 MB, the package file, nav and NCX up to 8 MB (`read_string_limited`), at open and at peek. |
+| 3 | Fixed. New `renderPeekCoverFd(fd, name, bitmap)`; JVM test for a bad descriptor. |
+| 4 | In part. Context is capped at 200 characters a side; the docs say to call `findQuote` on a second handle on a background thread. A batch call for re-anchoring many highlights (X11) is planned with the app's A4 phase, when its shape is known. |
+| 5 | Documented: background thread, debounced. A per-page cache is left for the app's A5 phase if the phone shows it is needed. |
+| 6 | In part. (e) fixed: a second export to the same path is refused while the first runs. (a) to (d) are documented edge cases for A5; the app deletes stale `*.part` files at start-up. |
+| 7 | Open, for A5 (a cancel flag checked between pages). |
+| 8 | Open, for Phase 8 hardening. |
+| 9 | Fixed in part: an unknown format is `supported: false`. An empty file named `.epub` still reports kind 9. |
+| 10, 11 | Open, for A4 with the batch call. |
+| 12 | Fixed. The PDF `/ID` step is gone before any app stores fingerprints: the value is now FNV-1a 64 of the size and the first and last 64 KB only. |
+| 13 | Fixed in part (fingerprint and estimate wording). PDF peek opening the document and the 40 MP cover limit are left for Phase 8. |

@@ -113,12 +113,14 @@ object Native {
     /** Draws the cover of a book that may not open (DRM, password),
      *  as renderCover: an EPUB cover that is not encrypted, a Kindle
      *  cover record, else the book's own cover. (width shl 32) or height;
-     *  0 when there is none to draw; -1 on error. */
+     *  0 when there is none to draw; -1 on error. The Fd form is for a
+     *  book from the system file picker; `name` helps tell its format. */
     external fun renderPeekCover(path: String, bitmap: Bitmap): Long
+    external fun renderPeekCoverFd(fd: Int, name: String?, bitmap: Bitmap): Long
 
     /** 16 hex digits naming the file's content (size, first and last
-     *  64 KB, a PDF's /ID): relink a moved file, spot duplicates and
-     *  changed files. Under 1 ms. Null on error. */
+     *  64 KB): relink a moved file, spot duplicates and changed files.
+     *  Under 1 ms. Regular files only (a pipe is kind 10). Null on error. */
     external fun fingerprint(path: String): String?
 
     /** fingerprint of a descriptor; its read position is left alone. */
@@ -176,7 +178,9 @@ object Native {
 
     /** The exact size in bytes of the PDF these pages make (every object
      *  they use, counted once), for the page range screen; -1 on error
-     *  (kind 2 encrypted, 7 a page out of range). */
+     *  (kind 2 encrypted, 7 a page out of range). It walks every object
+     *  of the pages (about as long as writing them): call it on a
+     *  background thread, debounced while the range is being chosen. */
     external fun pdfEstimateSize(handle: Long, pages: IntArray): Long
 
     /** Starts writing pages as a new PDF at [path], with progress; an
@@ -304,7 +308,9 @@ object Native {
      *  (lastErrorKind then 0). `before` and `after` are the text stored
      *  around it; with neither, only a quote found once counts. Indic
      *  spellings fold as in search. Reflowed books give reflow places,
-     *  PDFs page places. Reads the whole book: call off the UI thread. */
+     *  PDFs page places. Up to 200 characters of each context are used.
+     *  Reads the whole book: call it on a second handle (openPath the
+     *  file again) on a background thread, as for page counts. */
     external fun findQuote(handle: Long, quote: String, before: String?, after: String?): String?
 
     /** Boxes [x, y, w, h, ...] of a range on screen `screen` of the

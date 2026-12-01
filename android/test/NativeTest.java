@@ -386,6 +386,8 @@ public class NativeTest {
         check(Native.openFd(-1, "x.epub", null) == 0 && Native.lastErrorKind() == 11, "openFd: no descriptor");
         check(Native.renderPeekCover(root + "/tests/corpus/peek/adobe-drm.epub", new Object()) == -1,
               "a peek cover needs an Android bitmap");
+        check(Native.renderPeekCoverFd(-1, "x.epub", new Object()) == -1 && Native.lastErrorKind() == 11,
+              "renderPeekCoverFd: no descriptor");
 
         // Fingerprints and quotes (6b.8).
         String fp = Native.fingerprint(root + "/tests/corpus/formats/src/en.epub");

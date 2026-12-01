@@ -151,6 +151,21 @@ impl ZipArchive {
 
     /// Reads and inflates one entry.
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
+        self.read_limited(name, MAX_ENTRY)
+    }
+
+    /// Reads one entry that is never big (a package file, a list), failing
+    /// past `max` bytes: a small bomb cannot make a scan allocate much.
+    pub fn read_string_limited(&self, name: &str, max: usize) -> Result<String> {
+        let bytes = self.read_limited(name, max)?;
+        Ok(match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        })
+    }
+
+    fn read_limited(&self, name: &str, max: usize) -> Result<Vec<u8>> {
+        let max = max.min(MAX_ENTRY);
         let idx = *self.by_name.get(name).ok_or(Error::OutOfRange)?;
         let e = &self.entries[idx];
         let data = self.source.bytes();
@@ -168,10 +183,9 @@ impl ZipArchive {
         let start = (lh + 30 + name_len + extra_len) as u64;
         let raw = slice(data, start, e.compressed_size).ok_or_else(bad)?;
         match e.method {
-            0 if raw.len() > MAX_ENTRY => Err(Error::malformed("zip entry too large")),
+            0 if raw.len() > max => Err(Error::malformed("zip entry too large")),
             0 => Ok(raw.to_vec()),
-            8 => decompress_to_vec_with_limit(raw, (e.size as usize).min(MAX_ENTRY))
-                .map_err(|_| bad()),
+            8 => decompress_to_vec_with_limit(raw, (e.size as usize).min(max)).map_err(|_| bad()),
             m => Err(Error::malformed(format!("unsupported zip compression {m}"))),
         }
     }

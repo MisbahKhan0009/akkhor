@@ -33,6 +33,9 @@ impl QuoteRange {
     }
 }
 
+/// The most context used on each side, in characters (the nearest ones).
+pub const CONTEXT_MAX: usize = 200;
+
 /// The best place for `quote` in the book, as described in the module's
 /// notes. Reflowable books give reflow places (book chapters); PDFs give
 /// page places, found in each page's text (convert them for the reflow
@@ -49,7 +52,16 @@ pub fn find_quote(
     if q.text.trim().is_empty() {
         return Ok(None);
     }
-    let (before, after) = (fold(before), fold(after));
+    // Context helps to choose between places; past a few sentences it
+    // only costs time.
+    let tail = |t: &str| {
+        let n = t.chars().count();
+        t.chars()
+            .skip(n.saturating_sub(CONTEXT_MAX))
+            .collect::<String>()
+    };
+    let head = |t: &str| t.chars().take(CONTEXT_MAX).collect::<String>();
+    let (before, after) = (fold(&tail(before)), fold(&head(after)));
     let mut found: Vec<(QuoteRange, usize)> = Vec::new();
     match book {
         #[cfg(feature = "pdf")]

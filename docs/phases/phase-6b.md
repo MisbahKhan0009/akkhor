@@ -42,8 +42,10 @@ place means.
 | `layoutChapter(handle, chapter, width, height, options)` | font size moves into the options JSON |
 | `setThemeColors(code, background, text, link)` | link colour added |
 | `registerFontFamily(family, script, path)` | new: fonts the reader's font menu offers |
+| `chapterCount`, `layoutChapter`, `search` | count and take reading units (a long chapter's parts, 6b.11); positions and locators still name book chapters |
+| `linkAt` kinds | "internal", "external" (http, https, mailto, tel) and "unsupported" (other schemes), after review |
 | `outlineTitles`, `outlineLevelsAndPages` | removed, replaced by `outline` |
-| `lastErrorKind`, `version`, `peek`, `peekFd`, `renderPeekCover`, `outline`, `linkAt`, `picturesOnScreen`, `renderPicture`, `paragraphsOnScreen`, `fingerprint`, `fingerprintFd`, `findQuote`, `chapterOfLocator`, `chapterScreenCount`, `pdfEstimateSize`, `pdfWriteStart`, `pdfWriteNext`, `pdfWriteCancel` | new |
+| `lastErrorKind`, `version`, `peek`, `peekFd`, `renderPeekCover`, `renderPeekCoverFd`, `outline`, `linkAt`, `picturesOnScreen`, `renderPicture`, `paragraphsOnScreen`, `fingerprint`, `fingerprintFd`, `findQuote`, `chapterOfLocator`, `chapterScreenCount`, `pdfEstimateSize`, `pdfWriteStart`, `pdfWriteNext`, `pdfWriteCancel` | new |
 
 ## 6b.1 Layout options
 
@@ -168,7 +170,9 @@ export (kind 2).
 ## 6b.8 Fingerprints and quotes
 
 - `fingerprint(path)`, `fingerprintFd(fd)` → 16 hex digits: FNV-1a 64
-  over the size, the first and the last 64 KB, and a PDF's `/ID`. Under 1 ms a file, so a library scan can afford it.
+  over the size and the first and the last 64 KB (a PDF's `/ID` was
+  dropped after review: it lies inside those bytes). Regular files only.
+  Under 1 ms a file, so a library scan can afford it.
 - `findQuote(handle, quote, before, after)` → JSON `{"start", "end"}` or
   null: every place the quote occurs (Indic folding as search does), the
   one whose surrounding text best matches `before` and `after`; with
@@ -241,5 +245,6 @@ the other (review, reading specs), not for compiling.
 - [x] PDF export estimate (exact), progress and cancel (the writer steps a few pages at a time; `pdfWritePages` is the same writer run to the end)
 - [x] `version()`
 - [x] Long chapters split into parts; locators, progress, search and contents follow; `chapterOfLocator`, `chapterScreenCount` (2.6 MB text: open plus first screen 26 ms on the VM)
-- [ ] `apiVersion` 2; the interface table above matches Native.kt
-- [ ] Native.kt, JVM test and API doc cover every new call; review; CI green
+- [x] `apiVersion` 2; the interface table above matches Native.kt (74 calls)
+- [x] Native.kt, JVM test and API doc cover every new call; two independent reviews (`docs/reviews/phase-6b.md`) and their fixes
+- [ ] CI green; phone run recorded

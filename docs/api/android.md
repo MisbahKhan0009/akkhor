@@ -136,17 +136,19 @@ for books that may not open: an EPUB cover not listed in
 `encryption.xml`, a Kindle book's cover record (never encrypted), and
 otherwise the cover of the opened book (a PDF's first page, which needs
 its password). It returns 0 when there is none to draw.
+`renderPeekCoverFd(fd, name, bitmap)` does the same for a descriptor.
 
 **Fingerprints.** `fingerprint(path)` and `fingerprintFd(fd)` give 16
 hex digits that name a file's content: store them with the book to find
 it again after a move (X04), to spot a duplicate (X06), and to see that a
 file changed (X11). They hash (FNV-1a 64) the size, the first and the
-last 64 KB (the whole file up to 128 KB) and a PDF's `/ID`: two reads, well
-under a millisecond, so a library scan can fingerprint every file. A
-change in the middle of a big file alone is not seen; a PDF saved again by
-an editor changes its end, so it is. `fingerprintFd` leaves the
+last 64 KB (the whole file up to 128 KB): two reads, well under a
+millisecond, so a library scan can fingerprint every file. A change in
+the middle of a big file alone is not seen; a PDF saved again by an
+editor changes its end, so it is. `fingerprintFd` leaves the
 descriptor's read position alone. A negative descriptor is kind 11, a
-closed one kind 10.
+closed one kind 10, and a descriptor that is not a regular file (a pipe
+from a streaming provider) kind 10: copy such a book to a file first.
 
 ## Layout options
 

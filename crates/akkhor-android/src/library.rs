@@ -71,6 +71,27 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_renderPeekCover(
     })
 }
 
+/// [`renderPeekCover`](Java_dev_akkhor_Native_renderPeekCover) for a
+/// descriptor (a book from the system file picker); `name` helps tell the
+/// format. The descriptor stays the caller's to close.
+#[cfg(feature = "flow")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_akkhor_Native_renderPeekCoverFd(
+    env: *mut JNIEnv,
+    _: jclass,
+    fd: jint,
+    name: jstring,
+    bitmap: jobject,
+) -> jlong {
+    guard(-1, || {
+        let name = unsafe { jstr(env, name) };
+        let source = unsafe { super::source_of_fd(fd)? };
+        let mut bmp = unsafe { LockedBitmap::lock(env, bitmap)? };
+        let cover = akkhor::peek::peek_cover(source, name.as_deref(), bmp.width, bmp.height);
+        crate::app::draw_cover(&mut bmp, cover)
+    })
+}
+
 // --- 6b.8 fingerprints and quotes --------------------------------------
 
 /// The file's fingerprint: 16 lowercase hex digits. Null on error.
@@ -246,6 +267,35 @@ static EXPORTS: Mutex<BTreeMap<jlong, Running>> = Mutex::new(BTreeMap::new());
 #[cfg(feature = "pdf-write")]
 static NEXT_EXPORT: AtomicI64 = AtomicI64::new(1);
 
+/// Part files being filled by a live export.
+#[cfg(feature = "pdf-write")]
+static WRITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether a live export is filling `part`; if not, claims it.
+#[cfg(feature = "pdf-write")]
+fn exports_writing(part: &str) -> bool {
+    let mut w = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    if w.iter().any(|p| p == part) {
+        return true;
+    }
+    w.push(part.to_string());
+    false
+}
+
+/// Gives up the claim on a part file.
+#[cfg(feature = "pdf-write")]
+fn release(part: &str) {
+    let mut w = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    w.retain(|p| p != part);
+}
+
+#[cfg(feature = "pdf-write")]
+impl Drop for Export {
+    fn drop(&mut self) {
+        release(&self.part);
+    }
+}
+
 #[cfg(feature = "pdf-write")]
 fn exports() -> std::sync::MutexGuard<'static, BTreeMap<jlong, Running>> {
     EXPORTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -269,7 +319,21 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_pdfWriteStart(
         let chosen = unsafe { pages_of(env, pages)? };
         let writer = with_pdf(h, |pdf| pdf.page_writer(&chosen).map_err(Fail::from))?;
         let part = format!("{path}.part");
-        let file = std::fs::File::create(&part).map_err(Fail::from)?;
+        // A part file left by a killed run is replaced; one that another
+        // export is filling right now is not shared.
+        if exports_writing(&part) {
+            return Err(Fail::new(
+                akkhor::ErrorKind::InvalidArgument,
+                "another export is writing to this path",
+            ));
+        }
+        let file = match std::fs::File::create(&part) {
+            Ok(f) => f,
+            Err(e) => {
+                release(&part);
+                return Err(Fail::from(e));
+            }
+        };
         let id = NEXT_EXPORT.fetch_add(1, Ordering::Relaxed);
         let export = Export {
             book: h,

@@ -29,6 +29,11 @@ pub struct Metadata {
     pub cover: Option<String>,
 }
 
+/// The most a `container.xml` or `encryption.xml` may hold.
+const SMALL_FILE: usize = 1 << 20;
+/// The most a package file (OPF) or table of contents may hold.
+const PACKAGE_FILE: usize = 8 << 20;
+
 #[derive(Clone, Debug)]
 pub struct TocEntry {
     pub title: String,
@@ -81,7 +86,7 @@ fn read_package(zip: &ZipArchive) -> Result<Package> {
         e => e,
     };
     let container = zip
-        .read_string("META-INF/container.xml")
+        .read_string_limited("META-INF/container.xml", SMALL_FILE)
         .map_err(|e| missing(e, "container.xml"))?;
     let opf_path = Tokenizer::new(&container)
         .find_map(|t| match t {
@@ -91,7 +96,7 @@ fn read_package(zip: &ZipArchive) -> Result<Package> {
         .ok_or_else(|| Error::malformed("EPUB has no package document"))?;
     let dir = parent_dir(&opf_path);
     let opf = zip
-        .read_string(&opf_path)
+        .read_string_limited(&opf_path, PACKAGE_FILE)
         .map_err(|e| missing(e, "package document"))?;
 
     let mut metadata = Metadata::default();
@@ -248,12 +253,12 @@ impl EpubBook {
             .or_else(|| manifest.iter().find(|m| m.2 == "application/x-dtbncx+xml"));
         let toc = if let Some(nav) = nav {
             let path = package.resolve(&nav.1);
-            zip.read_string(&path)
+            zip.read_string_limited(&path, PACKAGE_FILE)
                 .map(|s| parse_nav(&s, &parent_dir(&path)))
                 .unwrap_or_default()
         } else if let Some(ncx) = ncx {
             let path = package.resolve(&ncx.1);
-            zip.read_string(&path)
+            zip.read_string_limited(&path, PACKAGE_FILE)
                 .map(|s| parse_ncx(&s, &parent_dir(&path)))
                 .unwrap_or_default()
         } else {
@@ -393,7 +398,7 @@ fn encryption(zip: &ZipArchive) -> (bool, Vec<String>) {
     ];
     let mut protected = zip.contains("META-INF/rights.xml");
     let mut paths = Vec::new();
-    let Ok(xml) = zip.read_string("META-INF/encryption.xml") else {
+    let Ok(xml) = zip.read_string_limited("META-INF/encryption.xml", SMALL_FILE) else {
         return (protected, paths);
     };
     let mut algorithm: Option<String> = None;

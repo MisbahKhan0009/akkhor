@@ -58,7 +58,7 @@ impl Peek {
         match self.error {
             ErrorKind::Protected => self.protected = true,
             ErrorKind::PasswordNeeded => self.password = true,
-            ErrorKind::Unsupported => self.supported = false,
+            ErrorKind::Unsupported | ErrorKind::UnknownFormat => self.supported = false,
             _ => {}
         }
         self
