@@ -74,6 +74,8 @@ pub struct MobiBook {
 
 struct Text {
     chapters: Vec<String>,
+    /// Which chapter holds each element id (made on first use).
+    ids: OnceLock<std::collections::HashMap<String, usize>>,
     /// KF8 style sheets and other flows, by flow number.
     flows: Vec<String>,
     toc: Vec<TocEntry>,
@@ -181,6 +183,24 @@ impl MobiBook {
         Ok(doc)
     }
 
+    /// The chapter holding the element with id `id` (a link's target;
+    /// MOBI 7 `filepos` and KF8 `kindle:pos` targets get ids on loading).
+    pub fn anchor_chapter(&self, id: &str) -> Option<usize> {
+        let t = self.text().ok()?;
+        t.ids
+            .get_or_init(|| {
+                let mut out = std::collections::HashMap::new();
+                for (i, h) in t.chapters.iter().enumerate() {
+                    for id in akkhor_flow::markup::element_ids(h) {
+                        out.entry(id).or_insert(i);
+                    }
+                }
+                out
+            })
+            .get(id)
+            .copied()
+    }
+
     /// Size of each chapter's text, for progress through the book.
     pub fn chapter_sizes(&self) -> Vec<u64> {
         self.text()
@@ -216,6 +236,7 @@ impl MobiBook {
         match self.kind {
             Kind::PalmDoc => Ok(Text {
                 chapters: vec![akkhor_flow::encoding::decode_text(&raw).text],
+                ids: OnceLock::new(),
                 flows: Vec::new(),
                 toc: Vec::new(),
             }),
@@ -256,6 +277,17 @@ impl MobiBook {
     /// MOBI 7: one HTML stream, chapters at page breaks; the `<head>`
     /// (style) goes with every chapter.
     fn kf7(&self, raw: &[u8]) -> Text {
+        let (anchored, inserted) = anchor_targets(raw, &filepos_targets(raw));
+        let raw = &anchored[..];
+        // Index positions are in the text as stored; move them past the
+        // anchors put in before them.
+        let moved = |pos: usize| {
+            pos + inserted
+                .iter()
+                .filter(|(at, _)| *at <= pos)
+                .map(|(_, len)| len)
+                .sum::<usize>()
+        };
         let head_end = find_ci(raw, b"</head>", 0).map_or(0, |i| i + 7);
         let head = &raw[..head_end];
         let mut cuts = vec![head_end];
@@ -286,7 +318,7 @@ impl MobiBook {
                 idx.entries
                     .iter()
                     .filter_map(|e| {
-                        let pos = e.tag(1, 0)? as usize;
+                        let pos = moved(e.tag(1, 0)? as usize);
                         let title = idx.string(e.tag(3, 0)?)?;
                         Some(TocEntry {
                             title: decode(title, self.header.encoding),
@@ -299,6 +331,7 @@ impl MobiBook {
             .unwrap_or_default();
         Text {
             chapters,
+            ids: OnceLock::new(),
             flows: Vec::new(),
             toc,
         }
@@ -349,7 +382,9 @@ impl MobiBook {
                 )
             })
             .collect();
-        let mut chapters = Vec::new();
+        let mut files = Vec::new();
+        // Where each file starts in the skeleton's coordinates.
+        let mut starts = Vec::new();
         let mut next = 0;
         for e in &skel.entries {
             let count = e.tag(1, 0).unwrap_or(0) as usize;
@@ -365,8 +400,11 @@ impl MobiBook {
                 base += flen;
             }
             next += count;
-            chapters.push(self.html_string(&file));
+            starts.push(start);
+            files.push(file);
         }
+        let files = kindle_pos_anchors(files, &starts, &frags);
+        let chapters: Vec<String> = files.iter().map(|f| self.html_string(f)).collect();
         let toc = Index::read(&self.db, self.base, h.ncx_index)
             .map(|idx| {
                 idx.entries
@@ -388,6 +426,7 @@ impl MobiBook {
             .unwrap_or_default();
         Ok(Text {
             chapters,
+            ids: OnceLock::new(),
             flows,
             toc,
         })
@@ -478,6 +517,151 @@ fn is_picture(b: &[u8]) -> bool {
         || b.starts_with(b"\x89PNG")
         || b.starts_with(b"GIF8")
         || b.starts_with(b"BM")
+}
+
+/// KF8 links `kindle:pos:fid:XXXX:off:YYYYYYYYYY` name a fragment and an
+/// offset; their targets get `<a id="kpos-F-O">` anchors in the file that
+/// holds them, and the links become `#kpos-F-O`.
+fn kindle_pos_anchors(
+    mut files: Vec<Vec<u8>>,
+    starts: &[usize],
+    frags: &[(usize, usize, usize)],
+) -> Vec<Vec<u8>> {
+    const KEY: &[u8] = b"kindle:pos:fid:";
+    // (fid, off) of every link, in the text and as numbers.
+    let mut links: Vec<(String, usize, usize)> = Vec::new();
+    for f in &files {
+        let mut at = 0;
+        while let Some(i) = find_ci(f, KEY, at) {
+            at = i + KEY.len();
+            let end = f[i..]
+                .iter()
+                .position(|c| matches!(c, b'"' | b'\'' | b'>' | b' ' | b'?' | b'#'))
+                .map_or(f.len(), |e| i + e);
+            let Ok(link) = std::str::from_utf8(&f[i..end]) else {
+                continue;
+            };
+            let mut parts = link["kindle:pos:".len()..].split(':');
+            if let (Some("fid"), Some(fid), Some("off"), Some(off)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+                && let (Some(fid), Some(off)) = (base32(fid), base32(off))
+            {
+                links.push((link.to_string(), fid, off));
+            }
+        }
+    }
+    if links.is_empty() {
+        return files;
+    }
+    // Targets per file.
+    let mut targets: Vec<Vec<(usize, String)>> = vec![Vec::new(); files.len()];
+    for (_, fid, off) in &links {
+        let Some(&(insert, _, _)) = frags.get(*fid) else {
+            continue;
+        };
+        let pos = insert + off;
+        let Some(k) = starts.iter().rposition(|&s| s <= pos) else {
+            continue;
+        };
+        let id = format!("kpos-{fid}-{off}");
+        if !targets[k].iter().any(|(_, i)| *i == id) {
+            targets[k].push((pos - starts[k], id));
+        }
+    }
+    for (f, t) in files.iter_mut().zip(&targets) {
+        if !t.is_empty() {
+            *f = anchor_targets(f, t).0;
+        }
+    }
+    // The links themselves.
+    for f in &mut files {
+        let mut out = Vec::with_capacity(f.len());
+        let mut last = 0;
+        let mut at = 0;
+        while let Some(i) = find_ci(f, KEY, at) {
+            at = i + KEY.len();
+            if let Some((link, fid, off)) = links
+                .iter()
+                .find(|(l, _, _)| f[i..].starts_with(l.as_bytes()))
+            {
+                out.extend_from_slice(&f[last..i]);
+                out.extend_from_slice(format!("#kpos-{fid}-{off}").as_bytes());
+                last = i + link.len();
+                at = last;
+            }
+        }
+        if last > 0 {
+            out.extend_from_slice(&f[last..]);
+            *f = out;
+        }
+    }
+    files
+}
+
+/// Byte offsets named by MOBI 7 `filepos` attributes (link targets).
+fn filepos_targets(raw: &[u8]) -> Vec<(usize, String)> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut at = 0;
+    while let Some(i) = find_ci(raw, b"filepos", at) {
+        at = i + 7;
+        let rest = &raw[at..];
+        let skip = rest
+            .iter()
+            .take_while(|c| c.is_ascii_whitespace() || matches!(c, b'=' | b'"' | b'\''))
+            .count();
+        if !rest[..skip].contains(&b'=') {
+            continue;
+        }
+        let digits: &[u8] = &rest[skip..];
+        let n = digits.iter().take_while(|c| c.is_ascii_digit()).count();
+        if let Some(pos) = std::str::from_utf8(&digits[..n])
+            .ok()
+            .and_then(|d| d.parse::<usize>().ok())
+        {
+            out.insert(pos, format!("filepos{pos}"));
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// `raw` with an empty `<a id>` put at each target offset (a target inside
+/// a tag moves to the tag's start; one at a page break moves past it, so
+/// it opens the next chapter). Also returns where each went, in `raw`'s
+/// offsets, and its length.
+fn anchor_targets(raw: &[u8], targets: &[(usize, String)]) -> (Vec<u8>, Vec<(usize, usize)>) {
+    let mut places: Vec<(usize, String)> = targets
+        .iter()
+        .map(|(pos, id)| {
+            let mut o = (*pos).min(raw.len());
+            let lt = raw[..o].iter().rposition(|&c| c == b'<');
+            let gt = raw[..o].iter().rposition(|&c| c == b'>');
+            if let Some(lt) = lt
+                && gt.is_none_or(|gt| gt < lt)
+            {
+                o = lt;
+            }
+            if raw[o..]
+                .get(..14)
+                .is_some_and(|t| t.eq_ignore_ascii_case(b"<mbp:pagebreak"))
+                && let Some(end) = raw[o..].iter().position(|&c| c == b'>')
+            {
+                o += end + 1;
+            }
+            (o, format!("<a id=\"{id}\"></a>"))
+        })
+        .collect();
+    places.sort_by_key(|(o, _)| *o);
+    let mut out = Vec::with_capacity(raw.len() + places.len() * 24);
+    let mut last = 0;
+    let mut inserted = Vec::with_capacity(places.len());
+    for (o, tag) in places {
+        out.extend_from_slice(&raw[last..o]);
+        out.extend_from_slice(tag.as_bytes());
+        inserted.push((o, tag.len()));
+        last = o;
+    }
+    out.extend_from_slice(&raw[last..]);
+    (out, inserted)
 }
 
 fn find_ci(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {

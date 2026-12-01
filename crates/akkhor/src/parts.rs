@@ -159,10 +159,7 @@ impl Part {
 /// The blocks of `doc` from `start` up to `end` (exclusive), the first
 /// and last cut to the range; style spans and links follow.
 pub fn slice(doc: &Document, start: Position, end: Position) -> Document {
-    let mut out = Document {
-        blocks: Vec::new(),
-        ..doc.clone_empty()
-    };
+    let mut out = doc.clone_empty();
     if start >= end {
         return out;
     }
@@ -220,6 +217,7 @@ fn cut_block(b: &Block, from: usize, to: usize) -> Block {
                     start,
                     end,
                     href: l.href.clone(),
+                    note: l.note,
                 })
             })
             .collect(),

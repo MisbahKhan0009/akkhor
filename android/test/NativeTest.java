@@ -158,6 +158,28 @@ public class NativeTest {
         check(Native.info(h) == null, "info after close");
         Native.close(h);
 
+        // Links: a footnote pops up its text, a cross-reference leads home.
+        long lk = Native.openPath(root + "/tests/corpus/formats/src/en.epub", null);
+        String noteLink = null, backLink = null;
+        for (int ch = 0; ch < Native.chapterCount(lk); ch++) {
+        int screensLk = Native.layoutChapter(lk, ch, 720, 1400, "{\"text_size\": 30}");
+        for (int sc = 0; sc < screensLk; sc++) {
+            for (int yy = 0; yy < 1400; yy += 6) {
+                for (int xx = 0; xx < 720; xx += 12) {
+                    String l = Native.linkAt(lk, sc, xx, yy);
+                    if (l == null) continue;
+                    if (l.contains("People believe")) noteLink = l;
+                    else if (l.contains("\"note\":null")) backLink = l;
+                }
+            }
+        }
+        }
+        check(noteLink != null && noteLink.contains("\"kind\":\"internal\""), "linkAt: a footnote");
+        check(backLink != null && backLink.contains("\"locator\":\"akkhor:1/c0/b0/o0\""), "linkAt: back to chapter one: " + backLink);
+        Native.layoutChapter(lk, 0, 720, 1400, null);
+        check(Native.linkAt(lk, 0, 1, 1) == null, "no link in the margin");
+        Native.close(lk);
+
         // A long text file: one chapter read in parts (units).
         java.io.File longTxt = java.io.File.createTempFile("akkhor-long", ".txt");
         StringBuilder sb = new StringBuilder();

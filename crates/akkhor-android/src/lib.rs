@@ -1185,6 +1185,112 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_hitTest(
     })
 }
 
+/// The link under (x, y) on screen `page` of the laid-out unit, as JSON:
+/// `{"kind": "internal"|"external", "locator", "url", "start", "end",
+/// "note"}`; null where there is no link. A tap within 24 px of a link
+/// on its line counts, so small note markers are easy to hit.
+#[cfg(feature = "flow")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_akkhor_Native_linkAt(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    page: jint,
+    x: jfloat,
+    y: jfloat,
+) -> jstring {
+    guard(std::ptr::null_mut(), || {
+        let json = with_handle(h, |hd| {
+            let Handle {
+                book,
+                flow,
+                reading,
+            } = hd;
+            let flow = flow.as_ref().ok_or("call layoutChapter first")?;
+            let p = flow
+                .pages
+                .get(page.max(0) as usize)
+                .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "page out of range"))?;
+            const SLOP: f32 = 24.0;
+            let mut best: Option<(f32, usize, usize)> = None;
+            for line in &p.lines {
+                if y < line.top || y > line.bottom {
+                    continue;
+                }
+                for r in &line.links {
+                    let (x0, x1) = (line.x_of(r.start), line.x_of(r.end));
+                    let d = if x < x0 {
+                        x0 - x
+                    } else if x > x1 {
+                        x - x1
+                    } else {
+                        0.0
+                    };
+                    if d <= SLOP && best.is_none_or(|(bd, _, _)| d < bd) {
+                        best = Some((d, line.block, r.start));
+                    }
+                }
+            }
+            let Some((_, b, at)) = best else {
+                return Ok(None);
+            };
+            let block = &flow.part.doc.blocks[b];
+            let Some(link) = block.links.iter().find(|l| l.start <= at && at < l.end) else {
+                return Ok(None);
+            };
+            let text = &block.text[link.start..link.end];
+            let place = |o: usize| {
+                let q = flow.part.to_chapter(akkhor::flow::Position::new(b, o));
+                akkhor::Locator::Flow {
+                    chapter: flow.chapter,
+                    block: q.block,
+                    offset: q.offset,
+                }
+                .to_string()
+            };
+            let reading = reading.get_or_insert_with(|| akkhor::Reading::new(book));
+            let followed = match book {
+                #[cfg(feature = "pdf")]
+                Book::Pdf(_) => None,
+                #[allow(unreachable_patterns)]
+                _ => reading
+                    .follow_link(book, flow.chapter, link, text)
+                    .map_err(Fail::from)?,
+            };
+            use akkhor::links::Followed;
+            let obj = akkhor::json::Obj::new();
+            let obj = match &followed {
+                Some(Followed::External(url)) => obj
+                    .str("kind", "external")
+                    .opt_str("locator", None)
+                    .str("url", url),
+                Some(Followed::Internal { locator, .. }) => obj
+                    .str("kind", "internal")
+                    .str("locator", &locator.to_string())
+                    .opt_str("url", None),
+                None => obj
+                    .str("kind", "internal")
+                    .opt_str("locator", None)
+                    .opt_str("url", None),
+            };
+            let note = match &followed {
+                Some(Followed::Internal { note, .. }) => note.as_deref(),
+                _ => None,
+            };
+            Ok(Some(
+                obj.str("start", &place(link.start))
+                    .str("end", &place(link.end))
+                    .opt_str("note", note)
+                    .end(),
+            ))
+        })?;
+        match json {
+            Some(j) => unsafe { new_jstring(env, &j) },
+            None => Ok(std::ptr::null_mut()),
+        }
+    })
+}
+
 /// The word around a position (long-press): `[start, end]`.
 #[cfg(feature = "flow")]
 #[unsafe(no_mangle)]

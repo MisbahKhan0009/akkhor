@@ -279,3 +279,31 @@ mod tests {
         assert_eq!(decode_entities("a&#x9CE;b&#2381;&bogus;"), "aৎb्&bogus;");
     }
 }
+
+/// The ids an HTML text names (`id` on any element, `name` on `<a>`), in
+/// order: which chapter holds a link target, without parsing it fully.
+pub fn element_ids(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in Tokenizer::new(html) {
+        if let Token::Start { name, attrs, .. } = tok {
+            for (k, v) in attrs.iter() {
+                if (k == "id" || (k == "name" && name == "a")) && !v.is_empty() {
+                    out.push(v.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod id_tests {
+    #[test]
+    fn element_ids_in_order() {
+        let ids = super::element_ids(
+            "<html><body><h1 id='top'>T</h1><p>x <a name=old>y</a> <span id=\"s&amp;1\">z</span></p>\
+             <meta name='viewport'/></body></html>",
+        );
+        assert_eq!(ids, ["top", "old", "s&1"]);
+    }
+}

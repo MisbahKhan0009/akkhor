@@ -183,6 +183,22 @@ impl EpubBook {
         self.spine.len()
     }
 
+    /// Where a link in chapter `chapter` leads: the spine chapter of its
+    /// file and the id after `#`. None for a file outside the spine.
+    pub fn resolve_href(&self, chapter: usize, href: &str) -> Option<(usize, Option<String>)> {
+        let (file, frag) = match href.split_once('#') {
+            Some((f, id)) => (f, Some(percent_decode(id)).filter(|i| !i.is_empty())),
+            None => (href, None),
+        };
+        if file.is_empty() {
+            return (chapter < self.spine.len()).then_some((chapter, frag));
+        }
+        let here = self.spine.get(chapter)?;
+        let path = join_path(&parent_dir(here), &percent_decode(file));
+        let target = self.spine.iter().position(|p| *p == path)?;
+        Some((target, frag))
+    }
+
     /// Inflates and parses one chapter.
     pub fn chapter(&self, index: usize) -> Result<Document> {
         let path = self.spine.get(index).ok_or(Error::OutOfRange)?;

@@ -170,6 +170,15 @@ object Native {
      *  searches unit `chapter`. */
     external fun hitTest(handle: Long, page: Int, x: Float, y: Float): Long
     external fun wordAt(handle: Long, pos: Long): LongArray
+
+    /** The link under (x, y) on a screen of the laid-out unit, or null:
+     *  {"kind": "internal"|"external", "locator", "url", "start", "end",
+     *  "note"}. `locator` is where an internal link leads (null when the
+     *  target is not in the book), `url` an external address, `start`/
+     *  `end` the link's own text, `note` the target's text (up to 1,000
+     *  characters) when the link is a footnote, for a pop-up. Taps within
+     *  24 px of a link on its line count. */
+    external fun linkAt(handle: Long, page: Int, x: Float, y: Float): String?
     external fun selectionRects(handle: Long, page: Int, start: Long, end: Long): FloatArray
     external fun textBetween(handle: Long, start: Long, end: Long): String?
     external fun search(handle: Long, chapter: Int, query: String): LongArray

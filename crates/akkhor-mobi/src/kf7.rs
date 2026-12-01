@@ -131,8 +131,10 @@ fn style_attrs(name: &str, attrs: &[(String, String)]) -> String {
             "align" => style.push(format!("text-align:{}", v.to_ascii_lowercase())),
             "style" => style.push(v.clone()),
             "filepos" | "recindex" | "valign" | "value" => {
-                if k == "filepos" {
-                    out.push_str(&format!(" href=\"#filepos{}\"", v.trim_start_matches('0')));
+                if k == "filepos"
+                    && let Ok(n) = v.trim().parse::<usize>()
+                {
+                    out.push_str(&format!(" href=\"#filepos{n}\""));
                 }
             }
             _ => out.push_str(&format!(" {k}=\"{}\"", escape(v))),

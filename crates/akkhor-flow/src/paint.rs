@@ -330,6 +330,24 @@ impl PathSink for BezSink {
     }
 }
 
+/// Blends a solid premultiplied colour over the pixels of a rectangle.
+#[allow(clippy::too_many_arguments)]
+fn fill_rect(out: &mut [u8], width: u32, height: u32, x: f32, y: f32, w: f32, h: f32, c: [u32; 4]) {
+    let x0 = x.round().max(0.0) as u32;
+    let y0 = y.round().max(0.0) as u32;
+    let x1 = ((x + w).round().max(0.0) as u32).min(width);
+    let y1 = ((y + h).round().max(0.0) as u32).min(height);
+    let inv = 255 - c[3];
+    for row in y0..y1 {
+        for col in x0..x1 {
+            let i = (row as usize * width as usize + col as usize) * 4;
+            for k in 0..4 {
+                out[i + k] = (c[k] + mul255(u32::from(out[i + k]), inv)) as u8;
+            }
+        }
+    }
+}
+
 fn color(c: akkhor_core::Rgba) -> AlphaColor<Srgb> {
     AlphaColor::from_rgba8(c.r, c.g, c.b, c.a)
 }
@@ -388,12 +406,29 @@ pub fn render_page(
     ctx.set_paint(color(theme.text));
     // Small text is blended from cached masks once the background and the
     // pictures are drawn; text of one colour blends the same in any order.
-    let mut masked: Vec<(Arc<Mask>, i32, i32)> = Vec::new();
+    let mut masked: Vec<(Arc<Mask>, i32, i32, bool)> = Vec::new();
+    // Underlines of links: x, y, width, height in pixels.
+    let mut underlines: Vec<(f32, f32, f32, f32)> = Vec::new();
     for line in &page.lines {
+        let size = line.glyphs.first().map_or(16.0, |g| g.size);
+        for r in &line.links {
+            let (x0, x1) = (line.x_of(r.start), line.x_of(r.end));
+            if x1 > x0 {
+                // Thin and close under the text, growing a little with it.
+                let thick = (size / 22.0).round().max(1.0);
+                let below = (size / 12.0).round().max(3.0);
+                underlines.push((x0, line.baseline + below, x1 - x0, thick));
+            }
+        }
+        let mut paint_link = false;
         for g in &line.glyphs {
             let Some(font) = fonts.get(g.font) else {
                 continue;
             };
+            let in_link = line
+                .links
+                .iter()
+                .any(|r| g.cluster >= r.start && g.cluster < r.end);
             if cache.use_masks && g.size <= MASK_MAX_SIZE && g.x.is_finite() && g.y.is_finite() {
                 let qx = (g.x * SUB).round();
                 let qy = (g.y * SUB).round();
@@ -401,9 +436,13 @@ pub fn render_page(
                 let sx = (qx - ix * SUB) as u8;
                 let sy = (qy - iy * SUB) as u8;
                 if let Some(m) = cache.mask(fonts, g, sx, sy) {
-                    masked.push((m, ix as i32, iy as i32));
+                    masked.push((m, ix as i32, iy as i32, in_link));
                 }
                 continue;
+            }
+            if in_link != paint_link {
+                ctx.set_paint(color(if in_link { theme.link } else { theme.text }));
+                paint_link = in_link;
             }
             let Some(path) = cache.outline(fonts, g.font, g.glyph) else {
                 continue;
@@ -422,6 +461,9 @@ pub fn render_page(
                 ctx.set_stroke(bold_stroke(upem));
                 ctx.stroke_path(&path);
             }
+        }
+        if paint_link {
+            ctx.set_paint(color(theme.text));
         }
     }
     if vector {
@@ -454,18 +496,22 @@ pub fn render_page(
             r.copy_from_slice(first);
         }
     }
-    if !masked.is_empty() {
-        let t = theme.text;
+    let premul = |t: akkhor_core::Rgba| {
         let a = u32::from(t.a);
-        let c = [
+        [
             mul255(u32::from(t.r), a),
             mul255(u32::from(t.g), a),
             mul255(u32::from(t.b), a),
             a,
-        ];
-        for (m, x, y) in &masked {
-            blend_mask(&mut out[..needed], width, height, m, *x, *y, c);
-        }
+        ]
+    };
+    let (text_c, link_c) = (premul(theme.text), premul(theme.link));
+    for (m, x, y, link) in &masked {
+        let c = if *link { link_c } else { text_c };
+        blend_mask(&mut out[..needed], width, height, m, *x, *y, c);
+    }
+    for &(x, y, w, h) in &underlines {
+        fill_rect(&mut out[..needed], width, height, x, y, w, h, link_c);
     }
     Ok(())
 }
@@ -519,6 +565,50 @@ mod tests {
             .map(|(x, y)| u64::from(x.abs_diff(*y)))
             .sum();
         (max, sum as f64 / a.len() as f64)
+    }
+
+    #[test]
+    fn links_are_drawn_in_the_link_colour_with_an_underline() {
+        let p = page(
+            "<p>Plain words then <a href='#n1'>a link here</a> and more.</p>",
+            26.0,
+        );
+        assert!(p.lines.iter().any(|l| !l.links.is_empty()));
+        let mut theme = Theme::PAPER;
+        theme.link = akkhor_core::Rgba::rgb(0xFF, 0, 0);
+        for masks in [false, true] {
+            let (px, _) = draw(&p, masks, &theme);
+            let red = px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|c| c[0] > 200 && c[1] < 60 && c[2] < 60)
+                .count();
+            assert!(red > 200, "masks {masks}: {red} link pixels");
+            // A full red row under the link: the underline.
+            let line = p.lines.iter().find(|l| !l.links.is_empty()).unwrap();
+            let r = &line.links[0];
+            let (x0, x1) = (
+                line.x_of(r.start) as usize + 2,
+                line.x_of(r.end) as usize - 2,
+            );
+            let under = (line.baseline as usize..line.baseline as usize + 8).any(|y| {
+                (x0..x1).all(|x| {
+                    let i = (y * W as usize + x) * 4;
+                    px[i] > 200 && px[i + 1] < 60
+                })
+            });
+            assert!(under, "masks {masks}: no underline");
+        }
+        // Without links nothing is red.
+        let plain = page("<p>Plain words then a link here and more.</p>", 26.0);
+        let (px, _) = draw(&plain, true, &theme);
+        assert!(
+            !px.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|c| c[0] > 200 && c[1] < 60 && c[2] < 60)
+        );
     }
 
     #[test]

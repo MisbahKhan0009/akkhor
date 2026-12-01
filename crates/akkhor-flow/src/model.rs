@@ -43,6 +43,9 @@ pub struct LinkSpan {
     pub start: usize,
     pub end: usize,
     pub href: String,
+    /// Marked as a note reference (`epub:type="noteref"`, `role=
+    /// "doc-noteref"`, FB2 `type="note"`).
+    pub note: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +109,9 @@ pub struct Document {
     /// Where each element id (`id`, or `name` on `<a>`) sits, in document
     /// order: link targets.
     pub anchors: Vec<(String, Position)>,
+    /// Ids of elements marked as notes (`epub:type` footnote, endnote or
+    /// rearnote; `role` doc-footnote or doc-endnote).
+    pub notes: Vec<String>,
 }
 
 impl Document {
@@ -115,6 +121,7 @@ impl Document {
             blocks: Vec::new(),
             lang: self.lang.clone(),
             anchors: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -226,8 +233,9 @@ struct Builder {
     css: Option<String>,
     /// Links of the block being read.
     links: Vec<LinkSpan>,
-    /// Open `<a href>` elements: stack depth, start in `text`, target.
-    open_links: Vec<(usize, usize, String)>,
+    /// Open `<a href>` elements: stack depth, start in `text`, target,
+    /// whether it is marked as a note reference.
+    open_links: Vec<(usize, usize, String, bool)>,
     /// Ids met in the block being read, with their offset in `text`.
     pending_anchors: Vec<(String, usize)>,
 }
@@ -295,6 +303,26 @@ impl Builder {
                 .clone()
                 .or_else(|| (info.name == "a").then(|| get("name")).flatten());
             if let Some(id) = id.filter(|i| !i.is_empty()) {
+                // `epub:type` arrives as `type` (names lose their prefix).
+                let kinds = format!(
+                    "{} {}",
+                    get("type").unwrap_or_default(),
+                    get("role").unwrap_or_default()
+                )
+                .to_ascii_lowercase();
+                if kinds.split_whitespace().any(|k| {
+                    matches!(
+                        k,
+                        "footnote"
+                            | "endnote"
+                            | "rearnote"
+                            | "note"
+                            | "doc-footnote"
+                            | "doc-endnote"
+                    )
+                }) {
+                    self.doc.notes.push(id.clone());
+                }
                 self.pending_anchors.push((id, self.text.len()));
             }
         }
@@ -398,8 +426,22 @@ impl Builder {
         self.infos.push(info);
         self.span_start = self.text.len();
         if is_link && let Some(href) = get("href").filter(|h| !h.trim().is_empty()) {
-            self.open_links
-                .push((self.stack.len(), self.text.len(), href.trim().to_string()));
+            // `epub:type` and FB2's `type` both arrive as `type`.
+            let marks = format!(
+                "{} {}",
+                get("type").unwrap_or_default(),
+                get("role").unwrap_or_default()
+            )
+            .to_ascii_lowercase();
+            let note = marks
+                .split_whitespace()
+                .any(|k| matches!(k, "noteref" | "doc-noteref" | "note"));
+            self.open_links.push((
+                self.stack.len(),
+                self.text.len(),
+                href.trim().to_string(),
+                note,
+            ));
         }
     }
 
@@ -411,15 +453,20 @@ impl Builder {
         let mut block_closed = false;
         while self.stack.len() > at {
             let depth = self.stack.len();
-            while let Some(&(d, start, _)) = self.open_links.last() {
+            while let Some(&(d, start, _, _)) = self.open_links.last() {
                 if d < depth {
                     break;
                 }
-                let (_, _, href) = self.open_links.pop().expect("just looked");
+                let (_, _, href, note) = self.open_links.pop().expect("just looked");
                 // The link ends at its last letter, not a space after it.
                 let end = self.text.trim_end_matches(' ').len();
                 if end > start {
-                    self.links.push(LinkSpan { start, end, href });
+                    self.links.push(LinkSpan {
+                        start,
+                        end,
+                        href,
+                        note,
+                    });
                 }
             }
             let f = self.stack.pop().expect("non-empty");
@@ -488,12 +535,13 @@ impl Builder {
             ..Default::default()
         });
         // A link still open where the block ends goes on in the next one.
-        for (_, start, href) in &mut self.open_links {
+        for (_, start, href, note) in &mut self.open_links {
             if self.text.len() > *start {
                 self.links.push(LinkSpan {
                     start: *start,
                     end: self.text.len(),
                     href: href.clone(),
+                    note: *note,
                 });
             }
             *start = 0;

@@ -41,6 +41,8 @@ mod flowbook;
 pub mod info;
 pub mod json;
 #[cfg(feature = "flow")]
+pub mod links;
+#[cfg(feature = "flow")]
 pub mod parts;
 #[cfg(feature = "flow")]
 pub mod reading;

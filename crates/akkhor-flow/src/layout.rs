@@ -94,6 +94,8 @@ pub struct Line {
     /// Horizontal extent of the visible text.
     pub left: f32,
     pub right: f32,
+    /// Byte ranges of the block's text on this line that are links.
+    pub links: Vec<Range<usize>>,
 }
 
 impl Line {
@@ -399,15 +401,23 @@ impl<'a> Paginator<'a> {
                     .collect();
                 let left = glyphs.first().map_or(opts.margin_left + indent, |g| g.pen);
                 let right = glyphs.last().map_or(left, |g| g.pen + g.advance);
+                let range = seg_range.start + range.start..seg_range.start + range.end;
+                let links = block
+                    .links
+                    .iter()
+                    .filter(|l| l.start < range.end && l.end > range.start)
+                    .map(|l| l.start.max(range.start)..l.end.min(range.end))
+                    .collect();
                 self.current.lines.push(Line {
                     block: block_idx,
-                    range: seg_range.start + range.start..seg_range.start + range.end,
+                    range,
                     glyphs,
                     top: self.y,
                     bottom: self.y + lh,
                     baseline,
                     left,
                     right,
+                    links,
                 });
                 self.y += lh;
             }

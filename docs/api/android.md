@@ -175,6 +175,29 @@ val inReflow = Native.convertLocator(book, "akkhor:1/p7/o120")
 end opens at the end). Progress counts EPUB chapters by their size and PDF
 chapters by their pages, places inside a chapter by text.
 
+## Links and footnotes
+
+Links in reflowed text are drawn in the theme's link colour (the fourth
+value of `setThemeColors`) with a thin underline. On a tap, ask
+`linkAt(handle, screen, x, y)`; it gives null or
+
+```json
+{"kind": "internal", "locator": "akkhor:1/c4/b2/o0", "url": null,
+ "start": "akkhor:1/c0/b5/o120", "end": "akkhor:1/c0/b5/o121",
+ "note": "1 People believe the banyan tree is two hundred years old."}
+```
+
+- `kind` "external": open `url` (https, mailto and so on) outside the
+  book. "internal": go to `locator` (null when the target is missing).
+- `note` is set when the link is a footnote: the target's text, up to
+  1,000 characters, for a pop-up instead of a jump. A link is a footnote
+  when the book marks it (EPUB `epub:type="noteref"`, FB2 notes), when
+  its target is marked as a note, or when its text is a short marker
+  such as `12`, `[3]` or `*`.
+- Every format resolves its own links: EPUB file paths and ids, MOBI 7
+  `filepos`, AZW3 `kindle:pos` and FB2 ids. Calibre's FB2 writer drops
+  links, so FB2 files made by Calibre have none.
+
 ## Highlights, notes, copy and quote cards
 
 A range is two locators. `textOfRange(handle, start, end)` gives its text

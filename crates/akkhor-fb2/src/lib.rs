@@ -61,6 +61,8 @@ pub struct Fb2Book {
 struct Chapters {
     html: Vec<String>,
     toc: Vec<TocEntry>,
+    /// Which chapter holds each element id (made on first use).
+    ids: OnceLock<HashMap<String, usize>>,
 }
 
 impl Fb2Book {
@@ -104,6 +106,15 @@ impl Fb2Book {
 
     pub fn chapter_count(&self) -> usize {
         self.chapters().html.len()
+    }
+
+    /// The chapter holding the element with id `id` (a link's target).
+    pub fn anchor_chapter(&self, id: &str) -> Option<usize> {
+        let c = self.chapters();
+        c.ids
+            .get_or_init(|| ids_by_chapter(&c.html))
+            .get(id)
+            .copied()
     }
 
     pub fn toc(&self) -> Vec<TocEntry> {
@@ -346,7 +357,9 @@ fn convert(xml: &str) -> Chapters {
                             first_p = None;
                         }
                         if let Some(id) = attr(&attrs, "id") {
-                            cur.push_str(&format!("<div id=\"{}\">", escape(id)));
+                            // Sections of the notes body are notes.
+                            let kind = if notes { " epub:type=\"footnote\"" } else { "" };
+                            cur.push_str(&format!("<div id=\"{}\"{kind}>", escape(id)));
                         } else {
                             cur.push_str("<div>");
                         }
@@ -391,7 +404,12 @@ fn convert(xml: &str) -> Chapters {
                     }
                     "a" if !self_closing => {
                         let href = attr(&attrs, "href").unwrap_or("");
-                        cur.push_str(&format!("<a href=\"{}\">", escape(href)));
+                        let kind = if attr(&attrs, "type") == Some("note") {
+                            " epub:type=\"noteref\""
+                        } else {
+                            ""
+                        };
+                        cur.push_str(&format!("<a href=\"{}\"{kind}>", escape(href)));
                     }
                     "image" => {
                         if let Some(h) = attr(&attrs, "href") {
@@ -530,7 +548,11 @@ fn convert(xml: &str) -> Chapters {
         }
     }
     flush(&mut cur, &mut html);
-    Chapters { html, toc }
+    Chapters {
+        html,
+        toc,
+        ids: OnceLock::new(),
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -545,4 +567,15 @@ fn escape(s: &str) -> String {
         }
     }
     o
+}
+
+/// Every element id of the chapters, with the first chapter naming it.
+fn ids_by_chapter(html: &[String]) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for (i, h) in html.iter().enumerate() {
+        for id in akkhor_flow::markup::element_ids(h) {
+            out.entry(id).or_insert(i);
+        }
+    }
+    out
 }

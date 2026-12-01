@@ -18,12 +18,35 @@ pub trait FlowBook {
     /// A size for each chapter (bytes of its source, roughly), for progress
     /// and for cutting long chapters into parts.
     fn chapter_sizes(&self) -> Vec<u64>;
+    /// Where an internal link of chapter `chapter` leads: a chapter and
+    /// the id after `#`. None when the target is not in the book.
+    fn resolve_href(&self, chapter: usize, href: &str) -> Option<(usize, Option<String>)> {
+        let _ = (chapter, href);
+        None
+    }
+}
+
+/// `#id` links, found through the book's id map.
+#[cfg(any(feature = "mobi", feature = "fb2"))]
+fn by_id(
+    chapter: usize,
+    href: &str,
+    find: impl Fn(&str) -> Option<usize>,
+) -> Option<(usize, Option<String>)> {
+    let (file, id) = href.split_once('#').unwrap_or((href, ""));
+    if id.is_empty() {
+        return file.is_empty().then_some((chapter, None));
+    }
+    Some((find(id)?, Some(id.to_string())))
 }
 
 #[cfg(feature = "epub")]
 impl FlowBook for akkhor_epub::EpubBook {
     fn chapter_count(&self) -> usize {
         self.chapter_count()
+    }
+    fn resolve_href(&self, chapter: usize, href: &str) -> Option<(usize, Option<String>)> {
+        self.resolve_href(chapter, href)
     }
     fn chapter(&self, index: usize) -> Result<Document> {
         self.chapter(index)
@@ -41,6 +64,9 @@ impl FlowBook for akkhor_mobi::MobiBook {
     fn chapter_count(&self) -> usize {
         self.chapter_count()
     }
+    fn resolve_href(&self, chapter: usize, href: &str) -> Option<(usize, Option<String>)> {
+        by_id(chapter, href, |id| self.anchor_chapter(id))
+    }
     fn chapter(&self, index: usize) -> Result<Document> {
         self.chapter(index)
     }
@@ -56,6 +82,9 @@ impl FlowBook for akkhor_mobi::MobiBook {
 impl FlowBook for akkhor_fb2::Fb2Book {
     fn chapter_count(&self) -> usize {
         self.chapter_count()
+    }
+    fn resolve_href(&self, chapter: usize, href: &str) -> Option<(usize, Option<String>)> {
+        by_id(chapter, href, |id| self.anchor_chapter(id))
     }
     fn chapter(&self, index: usize) -> Result<Document> {
         self.chapter(index)
