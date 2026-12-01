@@ -63,6 +63,18 @@ impl Obj {
         self
     }
 
+    /// A number written in full (shortest form that reads back the same),
+    /// for values the app compares with others, such as progress.
+    pub fn exact(mut self, k: &str, v: f64) -> Self {
+        self.key(k);
+        if v.is_finite() {
+            let _ = write!(self.out, "{v}");
+        } else {
+            self.out.push_str("null");
+        }
+        self
+    }
+
     /// An array of numbers, written as [`num`](Self::num) writes one.
     pub fn nums(mut self, k: &str, v: &[f64]) -> Self {
         self.key(k);

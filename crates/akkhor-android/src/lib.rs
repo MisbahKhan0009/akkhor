@@ -944,15 +944,10 @@ fn unit_part(
     #[allow(irrefutable_let_patterns)]
     if let Book::Pdf(p) = book {
         let doc = reflow_chapter(p, &mut flow.reflow, unit)?.document.clone();
-        let n = doc.blocks.len();
-        let end = match n {
-            0 => akkhor::flow::Position::new(0, 0),
-            _ => akkhor::flow::Position::new(n - 1, doc.blocks[n - 1].text.len()),
-        };
         let part = akkhor::parts::Part {
+            end: akkhor::flow::Position::new(doc.blocks.len(), 0),
             doc,
             start: akkhor::flow::Position::new(0, 0),
-            end,
         };
         return Ok((part, unit, true));
     }
@@ -1119,7 +1114,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_hitTest(
 }
 
 /// The link under (x, y) on screen `page` of the laid-out unit, as JSON:
-/// `{"kind": "internal"|"external", "locator", "url", "start", "end",
+/// `{"kind": "internal"|"external"|"unsupported", "locator", "url", "start", "end",
 /// "note"}`; null where there is no link. A tap within 24 px of a link
 /// on its line counts, so small note markers are easy to hit.
 #[cfg(feature = "flow")]
@@ -1195,6 +1190,10 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_linkAt(
             let obj = match &followed {
                 Some(Followed::External(url)) => obj
                     .str("kind", "external")
+                    .opt_str("locator", None)
+                    .str("url", url),
+                Some(Followed::Unsupported(url)) => obj
+                    .str("kind", "unsupported")
                     .opt_str("locator", None)
                     .str("url", url),
                 Some(Followed::Internal { locator, .. }) => obj

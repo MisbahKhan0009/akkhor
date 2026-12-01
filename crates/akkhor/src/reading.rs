@@ -194,6 +194,9 @@ pub struct Reading {
     /// The first unit of each chapter.
     first_unit: Vec<usize>,
     current: Option<Chapter>,
+    /// The chapter used before `current`, kept so that looking at another
+    /// chapter (a footnote, a page count) does not reload the shown one.
+    previous: Option<Chapter>,
     /// Where the parts of the kept chapter start (and its end).
     bounds: Option<(usize, Vec<Position>)>,
 }
@@ -233,6 +236,7 @@ impl Reading {
             units,
             first_unit,
             current: None,
+            previous: None,
             bounds: None,
         }
     }
@@ -271,15 +275,10 @@ impl Reading {
         let u = self.unit(i).ok_or(Error::OutOfRange)?;
         if u.parts == 1 {
             let doc = &self.chapter(book, u.chapter)?.document;
-            let n = doc.blocks.len();
-            let end = match n {
-                0 => Position::new(0, 0),
-                _ => Position::new(n - 1, doc.blocks[n - 1].text.len()),
-            };
             return Ok(Part {
+                end: Position::new(doc.blocks.len(), 0),
                 doc: doc.clone(),
                 start: Position::new(0, 0),
-                end,
             });
         }
         let b = self.bounds(book, u.chapter)?;
@@ -320,8 +319,16 @@ impl Reading {
     /// Progress of a place `within` (0 to 1) of the text of `chapter`,
     /// as [`progress`](Self::progress) counts it.
     pub(crate) fn chapter_progress(&self, chapter: usize, within: f64) -> f64 {
-        let total: u64 = self.weights.iter().sum::<u64>().max(1);
-        let before: u64 = self.weights.iter().take(chapter).sum();
+        let total: u64 = self
+            .weights
+            .iter()
+            .fold(0u64, |a, w| a.saturating_add(*w))
+            .max(1);
+        let before: u64 = self
+            .weights
+            .iter()
+            .take(chapter)
+            .fold(0u64, |a, w| a.saturating_add(*w));
         let weight = self.weights.get(chapter).copied().unwrap_or(0);
         ((before as f64 + weight as f64 * within.clamp(0.0, 1.0)) / total as f64).clamp(0.0, 1.0)
     }
@@ -344,7 +351,12 @@ impl Reading {
             if i >= self.chapter_count() {
                 return Err(Error::OutOfRange);
             }
-            self.current = Some(self.load(book, i)?);
+            if self.previous.as_ref().is_some_and(|c| c.index == i) {
+                std::mem::swap(&mut self.current, &mut self.previous);
+            } else {
+                let loaded = self.load(book, i)?;
+                self.previous = self.current.replace(loaded);
+            }
         }
         Ok(self.current.as_ref().expect("just loaded"))
     }
@@ -443,8 +455,16 @@ impl Reading {
                 block,
                 offset,
             } => {
-                let total: u64 = self.weights.iter().sum::<u64>().max(1);
-                let before: u64 = self.weights.iter().take(chapter).sum();
+                let total: u64 = self
+                    .weights
+                    .iter()
+                    .fold(0u64, |a, w| a.saturating_add(*w))
+                    .max(1);
+                let before: u64 = self
+                    .weights
+                    .iter()
+                    .take(chapter)
+                    .fold(0u64, |a, w| a.saturating_add(*w));
                 let weight = self.weights.get(chapter).copied().unwrap_or(0);
                 let c = self.chapter(book, chapter)?;
                 let len = c.len().max(1);
@@ -485,7 +505,11 @@ impl Reading {
         if n == 0 {
             return Ok(Locator::START);
         }
-        let total: u64 = self.weights.iter().sum::<u64>().max(1);
+        let total: u64 = self
+            .weights
+            .iter()
+            .fold(0u64, |a, w| a.saturating_add(*w))
+            .max(1);
         let target = progress.clamp(0.0, 1.0) * total as f64;
         let mut before = 0u64;
         let mut chapter = n - 1;

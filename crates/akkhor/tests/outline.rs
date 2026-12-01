@@ -17,6 +17,14 @@ fn check_progress(book: &Book, entries: &[OutlineEntry], what: &str) {
     for e in entries {
         let p = r.progress(book, e.locator).unwrap();
         assert!((p - e.progress).abs() < 1e-9, "{what}: {e:?} vs {p}");
+        // The JSON the app reads gives the same number, not a rounded one.
+        let json = e.to_json();
+        let written: f64 = json
+            .split("\"progress\":")
+            .nth(1)
+            .and_then(|t| t.trim_end_matches('}').parse().ok())
+            .unwrap();
+        assert_eq!(written, e.progress, "{what}: {json}");
     }
     assert!(
         entries.windows(2).all(|w| w[0].progress <= w[1].progress),
@@ -254,4 +262,50 @@ fn books_without_contents_get_their_headings() {
     // A text file has no headings.
     let book = akkhor::open(path("corpus/books/bn-book.txt")).unwrap();
     assert!(outline(&book).is_empty());
+}
+
+#[test]
+fn kindle_entries_land_on_their_headings() {
+    for file in [
+        "en.kf7.mobi",
+        "en.azw3",
+        "bn.kf7.mobi",
+        "bn.azw3",
+        "hi.both.mobi",
+    ] {
+        let path = format!(
+            "{}/../../tests/corpus/formats/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let book = akkhor::open(&path).unwrap();
+        let mut r = Reading::new(&book);
+        let entries = r.outline(&book).unwrap();
+        assert!(entries.len() >= 3, "{file}: {entries:?}");
+        let mut on_title = 0;
+        for e in &entries {
+            let akkhor::Locator::Flow {
+                chapter,
+                block,
+                offset,
+            } = e.locator
+            else {
+                panic!("{file}")
+            };
+            let doc = &r.chapter(&book, chapter).unwrap().document;
+            let text = doc
+                .blocks
+                .get(block)
+                .map_or("", |b| &b.text[offset.min(b.text.len())..]);
+            if text.trim().starts_with(e.title.trim()) {
+                on_title += 1;
+            }
+        }
+        // Every chapter entry sits on its heading (a notes entry may not
+        // have one).
+        assert!(
+            on_title + 1 >= entries.len(),
+            "{file}: {on_title} of {}: {entries:?}",
+            entries.len()
+        );
+    }
 }

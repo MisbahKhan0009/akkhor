@@ -25,11 +25,28 @@ fn main() {
         .filter(|c| c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit()))
         .map_or_else(|| "unknown".to_string(), |c| c[..7].to_string());
     println!("cargo:rustc-env=AKKHOR_COMMIT={commit}");
-    // A new commit means a new version string.
-    if let Ok(head) = std::fs::read_to_string("../../.git/HEAD") {
-        println!("cargo:rerun-if-changed=../../.git/HEAD");
-        if let Some(r) = head.strip_prefix("ref: ") {
-            println!("cargo:rerun-if-changed=../../.git/{}", r.trim());
+    // A new commit means a new version string. Ask git where its files
+    // are: in a worktree `.git` is a file and HEAD lives elsewhere.
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if let Some(head) = git(&["rev-parse", "--path-format=absolute", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head}");
+        if let Ok(text) = std::fs::read_to_string(&head)
+            && let Some(r) = text.strip_prefix("ref: ")
+            && let Some(file) = git(&[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                r.trim(),
+            ])
+        {
+            println!("cargo:rerun-if-changed={file}");
         }
     }
 }

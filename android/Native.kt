@@ -81,7 +81,8 @@ object Native {
      *  the others are reflowable (layoutChapter). */
     external fun format(handle: Long): Int
 
-    /** PDF pages, EPUB chapters, 1 for TXT. */
+    /** PDF and comic pages; the book's own chapters for reflowable books
+     *  (1 for TXT). Reading units are chapterCount. */
     external fun count(handle: Long): Int
 
     /** The book's description as JSON: {format, title, authors[],
@@ -163,9 +164,10 @@ object Native {
                                options: String?): Int
     external fun renderFlowPage(handle: Long, page: Int, bitmap: Bitmap, theme: Int): Int
 
-    /** Screens unit `chapter` takes with these options, leaving the
-     *  laid-out unit alone: page numbers for the whole book, counted on a
-     *  background thread. < 0 on error. */
+    /** Screens unit `chapter` takes with these options, without changing
+     *  the laid-out unit: page numbers for the whole book. Calls on one
+     *  handle take turns, so count on a second handle (openPath the same
+     *  file again) on a background thread. < 0 on error. */
     external fun chapterScreenCount(handle: Long, chapter: Int, width: Int, height: Int,
                                     options: String?): Int
 
@@ -198,9 +200,11 @@ object Native {
     external fun wordAt(handle: Long, pos: Long): LongArray
 
     /** The link under (x, y) on a screen of the laid-out unit, or null:
-     *  {"kind": "internal"|"external", "locator", "url", "start", "end",
-     *  "note"}. `locator` is where an internal link leads (null when the
-     *  target is not in the book), `url` an external address, `start`/
+     *  {"kind": "internal"|"external"|"unsupported", "locator", "url",
+     *  "start", "end", "note"}. `locator` is where an internal link leads
+     *  (null when the target is not in the book), `url` an http, https,
+     *  mailto or tel address ("unsupported" for other schemes, which the
+     *  app should not open), `start`/
      *  `end` the link's own text, `note` the target's text (up to 1,000
      *  characters) when the link is a footnote, for a pop-up. Taps within
      *  24 px of a link on its line count. */
@@ -250,7 +254,7 @@ object Native {
     external fun textOfRange(handle: Long, start: String, end: String): String?
 
     /** Boxes [x, y, w, h, ...] of a range on screen `screen` of the
-     *  laid-out chapter (pixels), or on its PDF page (points). */
+     *  laid-out unit (pixels), or on its PDF page (points). */
     external fun rectsOfRange(handle: Long, screen: Int, start: String, end: String): FloatArray?
 
     // --- read aloud ------------------------------------------------

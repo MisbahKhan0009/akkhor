@@ -51,8 +51,7 @@ fn a_long_text_file_reads_in_parts() {
             assert!(u == i || p.end.offset - 1 < p.start.offset, "{u} vs {i}");
         }
     }
-    let last = whole.blocks.len() - 1;
-    assert_eq!(prev_end, Position::new(last, whole.blocks[last].text.len()));
+    assert_eq!(prev_end, Position::new(whole.blocks.len(), 0));
 
     // The first screen: open, take the first part, lay it out.
     let fonts = FontSet::bundled();
@@ -104,4 +103,27 @@ fn short_books_have_one_unit_per_chapter() {
         );
     }
     assert_eq!(r.unit_index(r.chapter_count(), 0), None);
+}
+
+#[test]
+fn a_hostile_claimed_size_does_not_make_endless_parts() {
+    // Every chapter claims 4 GB uncompressed: the parts follow what the
+    // data can really hold, not the claim.
+    let path = format!(
+        "{}/../../tests/fixtures/indic-sample.epub",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut bytes = std::fs::read(path).unwrap();
+    let mut i = 0;
+    while i + 28 <= bytes.len() {
+        if bytes[i..i + 4] == [0x50, 0x4b, 0x01, 0x02] {
+            bytes[i + 24..i + 28].copy_from_slice(&[0xff; 4]);
+        }
+        i += 1;
+    }
+    let Ok(book) = akkhor::open_source(Source::from_vec(bytes), Some("x.epub")) else {
+        return;
+    };
+    let r = Reading::new(&book);
+    assert!(r.unit_count() < 200, "{} units", r.unit_count());
 }

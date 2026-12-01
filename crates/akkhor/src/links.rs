@@ -12,8 +12,11 @@ use crate::{Book, Locator, Reading, Result};
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Followed {
-    /// A web address or another scheme the system opens.
+    /// A web, mail or phone address (http, https, mailto, tel).
     External(String),
+    /// Another scheme (`javascript:`, `file:`, `content:`, `intent:` and
+    /// the like): a book should not make the phone open these.
+    Unsupported(String),
     /// A place in the book, with the note's text when it is a note.
     Internal {
         locator: Locator,
@@ -42,7 +45,7 @@ pub fn is_external(href: &str) -> bool {
 
 /// Whether a link's text looks like a note marker: up to six characters,
 /// in brackets or not, of digits (any script) or symbols such as `*` and
-/// `†`, one or two small Latin letters, or a small roman numeral.
+/// `†`, one small Latin letter, or a small roman numeral.
 pub fn looks_like_note_marker(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() || t.chars().count() > 6 {
@@ -58,7 +61,7 @@ pub fn looks_like_note_marker(text: &str) -> bool {
     };
     n > 0
         && (core.chars().all(symbol)
-            || (n <= 2 && core.chars().all(|c| c.is_ascii_lowercase()))
+            || (n == 1 && core.chars().all(|c| c.is_ascii_lowercase()))
             || (n <= 4 && core.chars().all(|c| "ivxlc".contains(c))))
 }
 
@@ -74,7 +77,11 @@ impl Reading {
     ) -> Result<Option<Followed>> {
         let href = link.href.trim();
         if is_external(href) {
-            return Ok(Some(Followed::External(href.to_string())));
+            let scheme = href.split(':').next().unwrap_or("").to_ascii_lowercase();
+            return Ok(Some(match scheme.as_str() {
+                "http" | "https" | "mailto" | "tel" => Followed::External(href.to_string()),
+                _ => Followed::Unsupported(href.to_string()),
+            }));
         }
         let Some(flow) = book.flow() else {
             return Ok(None);
@@ -90,7 +97,16 @@ impl Reading {
         let marked = id
             .as_deref()
             .is_some_and(|i| doc.notes.iter().any(|n| n == i));
-        let note = (link.note || marked || looks_like_note_marker(text))
+        // A marker alone makes a note only when it leads to a found place
+        // that is not a heading (a numbered cross-reference to a chapter
+        // is a jump, not a note).
+        let found = id.as_deref().and_then(|i| doc.anchor(i)).is_some();
+        let heading = doc
+            .blocks
+            .get(pos.block)
+            .is_some_and(|b| matches!(b.kind, crate::flow::BlockKind::Heading(_)));
+        let guessed = looks_like_note_marker(text) && found && !heading;
+        let note = (link.note || marked || guessed)
             .then(|| note_text(doc, pos))
             .filter(|t| !t.is_empty());
         Ok(Some(Followed::Internal {
@@ -169,10 +185,10 @@ mod tests {
         ] {
             assert_eq!(is_external(h), h == "a:b/c#d", "{h}");
         }
-        for t in ["1", "12", "[3]", "(iv)", "*", "†", "১২", "²", "a"] {
+        for t in ["1", "12", "[3]", "(iv)", "*", "†", "১২", "²", "a", "[b]"] {
             assert!(looks_like_note_marker(t), "{t}");
         }
-        for t in ["Chapter 2", "see here", "", "1234567"] {
+        for t in ["Chapter 2", "see here", "", "1234567", "in", "on"] {
             assert!(!looks_like_note_marker(t), "{t}");
         }
     }

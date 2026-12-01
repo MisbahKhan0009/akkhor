@@ -9,7 +9,7 @@
 //! same on every screen and font size. Locators keep naming the chapter,
 //! block and offset: parts only change what one layout covers.
 
-use akkhor_flow::model::{Block, LinkSpan, StyleSpan};
+use akkhor_flow::model::{Block, BlockKind, LinkSpan, StyleSpan};
 use akkhor_flow::{Document, Position};
 
 /// A chapter bigger than this in the file is split.
@@ -20,22 +20,25 @@ pub fn parts_for(size: u64) -> usize {
     if size <= SPLIT_ABOVE {
         1
     } else {
-        size.div_ceil(SPLIT_ABOVE) as usize
+        size.div_ceil(SPLIT_ABOVE).min(MAX_PARTS as u64) as usize
     }
 }
 
+/// The most parts a chapter is cut into (a 200 MB chapter), whatever its
+/// file claims.
+pub const MAX_PARTS: usize = 2048;
+
 /// Where the `parts` parts of `doc` start, plus its end: `parts + 1`
-/// positions, the first `(0, 0)`, strictly increasing while the text
-/// allows (a part is empty only when the chapter has less text than
-/// parts). Cuts fall at the paragraph start nearest an equal share; inside
-/// a paragraph (at a space) only when it is longer than a part.
+/// positions, the first `(0, 0)`, the last one past the last block
+/// (`(blocks, 0)`, so a final picture without text is inside). Cuts fall at
+/// the paragraph start nearest an equal share; inside a paragraph (at a
+/// space) only when it is longer than a part; never inside a picture.
+/// Cuts only move forward: when the chapter has fewer places to cut than
+/// parts, the parts left over are empty and come last.
 pub fn part_bounds(doc: &Document, parts: usize) -> Vec<Position> {
     let parts = parts.max(1);
     let n = doc.blocks.len();
-    let end = match n {
-        0 => Position::new(0, 0),
-        _ => Position::new(n - 1, doc.blocks[n - 1].text.len()),
-    };
+    let end = Position::new(n, 0);
     if n == 0 {
         return vec![end; parts + 1];
     }
@@ -44,8 +47,9 @@ pub fn part_bounds(doc: &Document, parts: usize) -> Vec<Position> {
         out.push(end);
         return out;
     }
-    // Every block weighs its text plus one, so pictures count too.
-    let weight = |b: &Block| b.text.len() as u64 + 1;
+    // Every block weighs its text plus one; a picture weighs as a page.
+    let weight =
+        |b: &Block| b.text.len() as u64 + 1 + if b.kind == BlockKind::Image { 4096 } else { 0 };
     let total: u64 = doc.blocks.iter().map(weight).sum();
     let mut starts = Vec::with_capacity(n);
     let mut acc = 0u64;
@@ -53,6 +57,7 @@ pub fn part_bounds(doc: &Document, parts: usize) -> Vec<Position> {
         starts.push(acc);
         acc += weight(b);
     }
+    let part_len = total / parts as u64;
     for k in 1..parts {
         let target = total * k as u64 / parts as u64;
         let prev = *out.last().expect("not empty");
@@ -65,39 +70,38 @@ pub fn part_bounds(doc: &Document, parts: usize) -> Vec<Position> {
             .min_by_key(|&b| starts[b].abs_diff(target));
         // Inside a paragraph when the nearest start is more than half a
         // part away (a paragraph longer than a part).
-        let part_len = total / parts as u64;
         let cut = match best {
-            Some(b) if starts[b].abs_diff(target) <= part_len / 2 => Position::new(b, 0),
+            Some(b) if starts[b].abs_diff(target) <= part_len / 2 => Some(Position::new(b, 0)),
             _ => {
                 let b = i.saturating_sub(1);
-                let text = &doc.blocks[b].text;
-                let want = (target - starts[b]).min(text.len() as u64) as usize;
-                let at = space_near(text, want);
-                let p = Position::new(b, at);
-                if p > prev && at > 0 {
-                    p
-                } else if let Some(b) = best {
-                    Position::new(b, 0)
-                } else {
-                    prev
-                }
+                let block = &doc.blocks[b];
+                let inside = (block.kind != BlockKind::Image).then(|| {
+                    let want = (target - starts[b]).min(block.text.len() as u64) as usize;
+                    Position::new(b, space_near(&block.text, want))
+                });
+                inside
+                    .filter(|p| *p > prev && p.offset > 0 && p.offset < block.text.len())
+                    .or(best.map(|b| Position::new(b, 0)))
             }
         };
-        out.push(cut.max(prev));
+        if let Some(c) = cut.filter(|c| *c > prev) {
+            out.push(c);
+        }
     }
-    out.push(end);
+    // Parts with nowhere to start are empty, at the end.
+    out.resize(parts + 1, end);
     out
 }
 
 /// A byte offset in `text` near `want`, just after a space when one is
-/// within 256 bytes, else the nearest character boundary.
+/// within 4 KB, else the nearest character boundary.
 fn space_near(text: &str, want: usize) -> usize {
     let mut at = want.min(text.len());
     while at > 0 && !text.is_char_boundary(at) {
         at -= 1;
     }
-    let lo = at.saturating_sub(256);
-    let hi = (at + 256).min(text.len());
+    let lo = at.saturating_sub(4096);
+    let hi = (at + 4096).min(text.len());
     let window = &text.as_bytes()[lo..hi];
     window
         .iter()
@@ -143,7 +147,7 @@ impl Part {
     }
 
     /// A chapter position as one in the part: before the part is its
-    /// start, after it its end.
+    /// start, after it its end (the end of its last block).
     pub fn clamp_local(&self, p: Position) -> Position {
         let p = p.clamp(self.start, self.end);
         let block = p.block - self.start.block;
@@ -152,7 +156,11 @@ impl Part {
         } else {
             p.offset
         };
-        Position::new(block, offset)
+        match self.doc.blocks.len() {
+            0 => Position::new(0, 0),
+            n if block >= n => Position::new(n - 1, self.doc.blocks[n - 1].text.len()),
+            _ => Position::new(block, offset),
+        }
     }
 }
 
@@ -295,13 +303,48 @@ mod tests {
     }
 
     #[test]
+    fn pictures_stay_whole_and_the_last_one_stays() {
+        // Text, then a picture without alt text at the very end.
+        let mut html: String = (0..300)
+            .map(|i| format!("<p>Paragraph {i} with enough words to weigh something real.</p>"))
+            .collect();
+        html.push_str("<p><img src='a.png'/></p><img src='end.png'/>");
+        let doc = Document::from_html(&html);
+        let pics = |d: &Document| {
+            d.blocks
+                .iter()
+                .filter(|b| b.kind == BlockKind::Image)
+                .count()
+        };
+        assert_eq!(pics(&doc), 2);
+        for parts in [2, 3, 7] {
+            let b = part_bounds(&doc, parts);
+            let total: usize = b
+                .windows(2)
+                .map(|w| pics(&Part::of(&doc, w[0], w[1]).doc))
+                .sum();
+            assert_eq!(total, 2, "{parts} parts: {b:?}");
+        }
+        // A chapter of pictures only: parts that can start somewhere come
+        // first, each with a picture; the rest are empty and last.
+        let only: String = (0..3).map(|i| format!("<img src='{i}.png'/>")).collect();
+        let doc = Document::from_html(&only);
+        let b = part_bounds(&doc, 5);
+        let counts: Vec<usize> = b
+            .windows(2)
+            .map(|w| pics(&Part::of(&doc, w[0], w[1]).doc))
+            .collect();
+        assert_eq!(counts, [1, 1, 1, 0, 0], "{b:?}");
+    }
+
+    #[test]
     fn small_and_odd_chapters() {
         let empty = Document::default();
         assert_eq!(part_bounds(&empty, 3).len(), 4);
         let tiny = doc_of(&["ab".into()]);
         let b = check(&tiny, 4);
         assert_eq!(b[0], Position::new(0, 0));
-        assert_eq!(*b.last().unwrap(), Position::new(0, 2));
+        assert_eq!(*b.last().unwrap(), Position::new(1, 0));
         assert_eq!(parts_for(10), 1);
         assert_eq!(parts_for(SPLIT_ABOVE), 1);
         assert_eq!(parts_for(SPLIT_ABOVE + 1), 2);

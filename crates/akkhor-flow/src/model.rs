@@ -110,7 +110,8 @@ pub struct Document {
     /// order: link targets.
     pub anchors: Vec<(String, Position)>,
     /// Ids of elements marked as notes (`epub:type` footnote, endnote or
-    /// rearnote; `role` doc-footnote or doc-endnote).
+    /// rearnote; `role` doc-footnote or doc-endnote; not ARIA `note`, which
+    /// is a callout).
     pub notes: Vec<String>,
 }
 
@@ -313,12 +314,7 @@ impl Builder {
                 if kinds.split_whitespace().any(|k| {
                     matches!(
                         k,
-                        "footnote"
-                            | "endnote"
-                            | "rearnote"
-                            | "note"
-                            | "doc-footnote"
-                            | "doc-endnote"
+                        "footnote" | "endnote" | "rearnote" | "doc-footnote" | "doc-endnote"
                     )
                 }) {
                     self.doc.notes.push(id.clone());

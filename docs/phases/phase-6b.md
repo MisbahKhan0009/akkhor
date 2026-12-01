@@ -187,7 +187,7 @@ export (kind 2).
 
 ## 6b.10 Version
 
-`version()` → `"0.6.0 (abc1234)"`: the crate version and the commit
+`version()` → `"0.1.0 (abc1234)"`: the crate version and the commit
 (from `GITHUB_SHA` on CI, `git` locally, `unknown` otherwise).
 
 ## 6b.11 Long chapters in parts

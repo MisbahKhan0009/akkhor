@@ -113,6 +113,12 @@ impl ZipArchive {
                 e += 4 + len;
             }
 
+            // A claimed size is only a claim: no entry inflates past the
+            // reader's limit or deflate's ratio (about 1032 to 1), and
+            // callers use `size` to plan work.
+            let size = size
+                .min(MAX_ENTRY as u64)
+                .min(compressed_size.saturating_mul(1032).max(64));
             entries.push(Entry {
                 name,
                 method,

@@ -148,10 +148,17 @@ quickly: a chapter over 96 KB is cut into equal parts at paragraph starts
 part). A 2.6 MB text file is about 27 units and its first screen comes
 in one part's time. Locators and packed positions still name book
 chapters, so a place saved before a split opens in the same spot;
-`chapterOfLocator` gives the unit to lay out for a place.
+`chapterOfLocator` gives the unit to lay out for a place. Positions
+given to `wordAt`, `selectionRects` and `textBetween` that fall outside
+the laid-out unit are moved to its nearest edge. A cut falls inside a
+paragraph only when one paragraph is longer than a part; there, `search`
+on one unit misses a phrase that crosses the cut (the whole-book search
+does not).
 `chapterScreenCount(handle, chapter, width, height, options)` counts a
-unit's screens without touching the laid-out one, for page numbers
-across the book on a background thread.
+unit's screens without changing the laid-out one, for page numbers
+across the book. Calls on one handle take turns, so count on a second
+handle (`openPath` the same file again) on a background thread: the
+reader's handle never waits for the count.
 
 **Locators** are the one value to store for a place:
 `akkhor:1/c3/b12/o340` in reflowed text, `akkhor:1/p7/o0` on a PDF page.
@@ -187,13 +194,17 @@ value of `setThemeColors`) with a thin underline. On a tap, ask
  "note": "1 People believe the banyan tree is two hundred years old."}
 ```
 
-- `kind` "external": open `url` (https, mailto and so on) outside the
-  book. "internal": go to `locator` (null when the target is missing).
+- `kind` "external": open `url` (http, https, mailto, tel) outside the
+  book. "unsupported": another scheme (`javascript:`, `file:`,
+  `content:`, `intent:`), not to be opened. "internal": go to `locator`
+  (null when the target is missing).
 - `note` is set when the link is a footnote: the target's text, up to
   1,000 characters, for a pop-up instead of a jump. A link is a footnote
   when the book marks it (EPUB `epub:type="noteref"`, FB2 notes), when
   its target is marked as a note, or when its text is a short marker
-  such as `12`, `[3]` or `*`.
+  such as `12`, `[3]` or `*` and it leads to a place found in the book
+  that is not a heading.
+- A linked picture is not reported yet; only links on text are.
 - Every format resolves its own links: EPUB file paths and ids, MOBI 7
   `filepos`, AZW3 `kindle:pos` and FB2 ids. Calibre's FB2 writer drops
   links, so FB2 files made by Calibre have none.
@@ -219,15 +230,17 @@ value of `setThemeColors`) with a thin underline. On a tap, ask
 An entry that shares its chapter with the one before and has no `#id` is
 placed at the heading with its title. A PDF without an outline gives
 `[]`: finding its headings would mean reading every page. `progress` is
-what `progressOf` gives for the locator: put knots on the side bar with
-it, and file a note under the last entry whose progress is at or before
-the note's.
+what `progressOf` gives for the locator, written in full so the two
+compare exactly: put knots on the side bar with it, and file a note
+under the last entry whose progress is at or before the note's. Call
+`outline` once per open and keep the list: it reads the chapters it
+names.
 
 ## Highlights, notes, copy and quote cards
 
 A range is two locators. `textOfRange(handle, start, end)` gives its text
 across chapters or pages; `rectsOfRange(handle, screen, start, end)` gives
-the boxes to paint on a screen of the laid-out chapter (pixels) or on the
+the boxes to paint on a screen of the laid-out unit (pixels) or on the
 PDF page (points). Boxes always cover whole syllables. A range saved in one
 view can be shown in the other with `convertLocator` on both ends.
 

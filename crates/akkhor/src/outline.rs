@@ -31,7 +31,7 @@ impl OutlineEntry {
             .str("title", &self.title)
             .num("level", self.level as f64)
             .str("locator", &self.locator.to_string())
-            .num("progress", self.progress)
+            .exact("progress", self.progress)
             .end()
     }
 }
@@ -112,15 +112,24 @@ impl Reading {
                 } => {
                     let chapter = *chapter;
                     let after = last_in.filter(|(c, _)| *c == chapter).map(|(_, p)| p);
-                    let found = match (fragment, by_title) {
-                        (Some(id), _) => cache.get(chapter).and_then(|d| d.anchor(id)),
-                        (None, true) => cache
-                            .get(chapter)
-                            .and_then(|d| find_title(d, &r.title, after)),
-                        (None, false) => None,
-                    };
+                    let anchored = fragment
+                        .as_deref()
+                        .and_then(|id| cache.get(chapter).and_then(|d| d.anchor(id)));
+                    // An id that is not there falls back to the title.
+                    let found = anchored.or_else(|| {
+                        (*by_title || fragment.is_some())
+                            .then(|| {
+                                cache
+                                    .get(chapter)
+                                    .and_then(|d| find_title(d, &r.title, after))
+                            })
+                            .flatten()
+                    });
                     let pos = found.unwrap_or_default();
-                    last_in = Some((chapter, pos));
+                    // Later titles are looked for after the last place found.
+                    if found.is_some() || last_in.is_none_or(|(c, _)| c != chapter) {
+                        last_in = Some((chapter, pos));
+                    }
                     let within = if pos == Position::default() {
                         0.0
                     } else {
@@ -270,7 +279,7 @@ fn own_list(book: &Book) -> Vec<Raw> {
                 level: usize::from(e.depth),
                 target: Target::Chapter {
                     chapter: e.chapter,
-                    fragment: None,
+                    fragment: e.fragment,
                     by_title: false,
                 },
             })
@@ -365,7 +374,8 @@ fn within(doc: &Document, pos: Position) -> f64 {
 
 /// The block after `after` whose text is the title: a heading first, then
 /// any block. Case and spacing are ignored; a heading that starts with the
-/// title (a title of two lines) counts.
+/// title (a title of two lines) counts, and so does a heading holding at
+/// least the first half of it.
 fn find_title(doc: &Document, title: &str, after: Option<Position>) -> Option<Position> {
     let want = clean(title).to_lowercase();
     if want.is_empty() {
@@ -374,7 +384,13 @@ fn find_title(doc: &Document, title: &str, after: Option<Position>) -> Option<Po
     let from = after.map_or(0, |p| p.block + 1);
     let matches = |text: &str| {
         let t = clean(text).to_lowercase();
-        !t.is_empty() && (t == want || t.starts_with(&want) || want.starts_with(&t))
+        // A title of two lines may start a heading; a heading may hold
+        // the start of a long title, but at least half of it (so a
+        // heading "I" is not "Introduction").
+        !t.is_empty()
+            && (t == want
+                || t.starts_with(&want)
+                || (want.starts_with(&t) && t.chars().count() * 2 >= want.chars().count()))
     };
     let blocks = doc.blocks.iter().enumerate().skip(from);
     blocks

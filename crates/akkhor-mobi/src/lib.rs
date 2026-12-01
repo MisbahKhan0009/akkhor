@@ -46,6 +46,8 @@ pub struct Metadata {
 pub struct TocEntry {
     pub title: String,
     pub chapter: usize,
+    /// The id of an anchor put at the entry's exact place in the text.
+    pub fragment: Option<String>,
     pub depth: u8,
 }
 
@@ -277,16 +279,31 @@ impl MobiBook {
     /// MOBI 7: one HTML stream, chapters at page breaks; the `<head>`
     /// (style) goes with every chapter.
     fn kf7(&self, raw: &[u8]) -> Text {
-        let (anchored, inserted) = anchor_targets(raw, &filepos_targets(raw));
+        // Contents entries name exact text positions, as `filepos` links
+        // do: both get anchors.
+        let ncx = Index::read(&self.db, self.base, self.header.ncx_index);
+        let mut targets = filepos_targets(raw);
+        if let Some(idx) = &ncx {
+            targets.extend(idx.entries.iter().filter_map(|e| {
+                let pos = e.tag(1, 0)? as usize;
+                Some((pos, format!("filepos{pos}")))
+            }));
+            targets.sort();
+            targets.dedup();
+        }
+        let (anchored, inserted) = anchor_targets(raw, &targets);
         let raw = &anchored[..];
         // Index positions are in the text as stored; move them past the
         // anchors put in before them.
+        let mut grown = Vec::with_capacity(inserted.len());
+        let mut sum = 0;
+        for (_, len) in &inserted {
+            sum += len;
+            grown.push(sum);
+        }
         let moved = |pos: usize| {
-            pos + inserted
-                .iter()
-                .filter(|(at, _)| *at <= pos)
-                .map(|(_, len)| len)
-                .sum::<usize>()
+            let k = inserted.partition_point(|(at, _)| *at <= pos);
+            pos + if k == 0 { 0 } else { grown[k - 1] }
         };
         let head_end = find_ci(raw, b"</head>", 0).map_or(0, |i| i + 7);
         let head = &raw[..head_end];
@@ -313,16 +330,18 @@ impl MobiBook {
             chapters.push(self.html_string(&rewrite_recindex(raw)));
             starts.push(0);
         }
-        let toc = Index::read(&self.db, self.base, self.header.ncx_index)
+        let toc = ncx
             .map(|idx| {
                 idx.entries
                     .iter()
                     .filter_map(|e| {
-                        let pos = moved(e.tag(1, 0)? as usize);
+                        let stored = e.tag(1, 0)? as usize;
+                        let pos = moved(stored);
                         let title = idx.string(e.tag(3, 0)?)?;
                         Some(TocEntry {
                             title: decode(title, self.header.encoding),
                             chapter: starts.iter().rposition(|&s| s <= pos).unwrap_or(0),
+                            fragment: Some(format!("filepos{stored}")),
                             depth: e.tag(4, 0).unwrap_or(0).min(16) as u8,
                         })
                     })
@@ -403,21 +422,31 @@ impl MobiBook {
             starts.push(start);
             files.push(file);
         }
-        let files = kindle_pos_anchors(files, &starts, &frags);
+        // Contents entries name a fragment and an offset, as links do.
+        let ncx = Index::read(&self.db, self.base, h.ncx_index);
+        let places: Vec<(usize, usize)> = ncx
+            .iter()
+            .flat_map(|idx| idx.entries.iter())
+            .filter_map(|e| Some((e.tag(6, 0)? as usize, e.tag(6, 1).unwrap_or(0) as usize)))
+            .collect();
+        let files = kindle_pos_anchors(files, &starts, &frags, &places);
         let chapters: Vec<String> = files.iter().map(|f| self.html_string(f)).collect();
-        let toc = Index::read(&self.db, self.base, h.ncx_index)
+        let toc = ncx
             .map(|idx| {
                 idx.entries
                     .iter()
                     .filter_map(|e| {
                         let title = idx.string(e.tag(3, 0)?)?;
-                        let chapter = e
-                            .tag(6, 0)
+                        let fid = e.tag(6, 0);
+                        let chapter = fid
                             .and_then(|fid| frags.get(fid as usize))
                             .map_or(0, |f| f.1);
+                        let fragment =
+                            fid.map(|fid| format!("kpos-{fid}-{}", e.tag(6, 1).unwrap_or(0)));
                         Some(TocEntry {
                             title: decode(title, h.encoding),
                             chapter: chapter.min(chapters.len().saturating_sub(1)),
+                            fragment,
                             depth: e.tag(4, 0).unwrap_or(0).min(16) as u8,
                         })
                     })
@@ -526,6 +555,7 @@ fn kindle_pos_anchors(
     mut files: Vec<Vec<u8>>,
     starts: &[usize],
     frags: &[(usize, usize, usize)],
+    extra: &[(usize, usize)],
 ) -> Vec<Vec<u8>> {
     const KEY: &[u8] = b"kindle:pos:fid:";
     // (fid, off) of every link, in the text and as numbers.
@@ -550,22 +580,28 @@ fn kindle_pos_anchors(
             }
         }
     }
-    if links.is_empty() {
+    if links.is_empty() && extra.is_empty() {
         return files;
     }
     // Targets per file.
     let mut targets: Vec<Vec<(usize, String)>> = vec![Vec::new(); files.len()];
-    for (_, fid, off) in &links {
+    let mut done = std::collections::HashSet::new();
+    let wanted = links
+        .iter()
+        .map(|(_, f, o)| (f, o))
+        .chain(extra.iter().map(|(f, o)| (f, o)));
+    for (fid, off) in wanted {
         let Some(&(insert, _, _)) = frags.get(*fid) else {
             continue;
         };
-        let pos = insert + off;
+        let Some(pos) = insert.checked_add(*off) else {
+            continue;
+        };
         let Some(k) = starts.iter().rposition(|&s| s <= pos) else {
             continue;
         };
-        let id = format!("kpos-{fid}-{off}");
-        if !targets[k].iter().any(|(_, i)| *i == id) {
-            targets[k].push((pos - starts[k], id));
+        if done.insert((*fid, *off)) {
+            targets[k].push((pos - starts[k], format!("kpos-{fid}-{off}")));
         }
     }
     for (f, t) in files.iter_mut().zip(&targets) {
@@ -574,19 +610,27 @@ fn kindle_pos_anchors(
         }
     }
     // The links themselves.
+    let by_text: std::collections::HashMap<String, (usize, usize)> = links
+        .iter()
+        .map(|(l, fid, off)| (l.clone(), (*fid, *off)))
+        .collect();
     for f in &mut files {
         let mut out = Vec::with_capacity(f.len());
         let mut last = 0;
         let mut at = 0;
         while let Some(i) = find_ci(f, KEY, at) {
             at = i + KEY.len();
-            if let Some((link, fid, off)) = links
+            let end = f[i..]
                 .iter()
-                .find(|(l, _, _)| f[i..].starts_with(l.as_bytes()))
+                .position(|c| matches!(c, b'"' | b'\'' | b'>' | b' ' | b'?' | b'#'))
+                .map_or(f.len(), |e| i + e);
+            if let Some((fid, off)) = std::str::from_utf8(&f[i..end])
+                .ok()
+                .and_then(|l| by_text.get(l))
             {
                 out.extend_from_slice(&f[last..i]);
                 out.extend_from_slice(format!("#kpos-{fid}-{off}").as_bytes());
-                last = i + link.len();
+                last = end;
                 at = last;
             }
         }
@@ -629,27 +673,36 @@ fn filepos_targets(raw: &[u8]) -> Vec<(usize, String)> {
 /// it opens the next chapter). Also returns where each went, in `raw`'s
 /// offsets, and its length.
 fn anchor_targets(raw: &[u8], targets: &[(usize, String)]) -> (Vec<u8>, Vec<(usize, usize)>) {
-    let mut places: Vec<(usize, String)> = targets
-        .iter()
-        .map(|(pos, id)| {
-            let mut o = (*pos).min(raw.len());
-            let lt = raw[..o].iter().rposition(|&c| c == b'<');
-            let gt = raw[..o].iter().rposition(|&c| c == b'>');
-            if let Some(lt) = lt
-                && gt.is_none_or(|gt| gt < lt)
-            {
-                o = lt;
+    let mut sorted: Vec<&(usize, String)> = targets.iter().collect();
+    sorted.sort_by_key(|(pos, _)| *pos);
+    // One pass forward, remembering the last `<` and `>` seen, so many
+    // targets cost no more than one read of the text.
+    let (mut seen, mut lt, mut gt) = (0usize, None::<usize>, None::<usize>);
+    let mut places: Vec<(usize, String)> = Vec::with_capacity(sorted.len());
+    for (pos, id) in sorted {
+        let mut o = (*pos).min(raw.len());
+        while seen < o {
+            match raw[seen] {
+                b'<' => lt = Some(seen),
+                b'>' => gt = Some(seen),
+                _ => {}
             }
-            if raw[o..]
-                .get(..14)
-                .is_some_and(|t| t.eq_ignore_ascii_case(b"<mbp:pagebreak"))
-                && let Some(end) = raw[o..].iter().position(|&c| c == b'>')
-            {
-                o += end + 1;
-            }
-            (o, format!("<a id=\"{id}\"></a>"))
-        })
-        .collect();
+            seen += 1;
+        }
+        if let Some(l) = lt
+            && gt.is_none_or(|g| g < l)
+        {
+            o = l;
+        }
+        if raw[o..]
+            .get(..14)
+            .is_some_and(|t| t.eq_ignore_ascii_case(b"<mbp:pagebreak"))
+            && let Some(end) = raw[o..].iter().take(256).position(|&c| c == b'>')
+        {
+            o += end + 1;
+        }
+        places.push((o, format!("<a id=\"{id}\"></a>")));
+    }
     places.sort_by_key(|(o, _)| *o);
     let mut out = Vec::with_capacity(raw.len() + places.len() * 24);
     let mut last = 0;
@@ -690,6 +743,32 @@ fn has_text(html: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn filepos_anchors_are_linear_and_land_on_tags() {
+        // Hostile: millions of targets and no tags at all.
+        let mut raw = Vec::new();
+        while raw.len() < 4 << 20 {
+            raw.extend_from_slice(format!("filepos={} ", raw.len()).as_bytes());
+        }
+        let t = std::time::Instant::now();
+        let targets = filepos_targets(&raw);
+        let (out, inserted) = anchor_targets(&raw, &targets);
+        assert!(t.elapsed().as_secs_f64() < 5.0, "{:?}", t.elapsed());
+        assert_eq!(inserted.len(), targets.len());
+        assert!(out.len() > raw.len());
+        // A target inside a tag moves to the tag's start; one at a page
+        // break moves past it.
+        let raw = b"<p>one</p><p class=x>two</p><mbp:pagebreak/><p>three</p>";
+        let (out, _) = anchor_targets(raw, &[(14, "a".into()), (28, "b".into())]);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("<a id=\"a\"></a><p class=x>"), "{out}");
+        assert!(
+            out.contains("<mbp:pagebreak/><a id=\"b\"></a><p>three"),
+            "{out}"
+        );
+    }
+
     use super::*;
 
     #[test]
