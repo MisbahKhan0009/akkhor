@@ -114,3 +114,60 @@ fn inherited_attributes_and_form_fields_come_along() {
     // The whole copy is a page and what it uses: no other pages.
     assert_eq!(text.matches("/Type /Page ").count(), 1);
 }
+
+#[test]
+fn a_copy_made_step_by_step_is_the_same_file() {
+    let mut files = Vec::new();
+    pdfs(&root().join("tests/corpus"), &mut files);
+    files.sort();
+    let mut checked = 0;
+    for f in &files {
+        let Ok(doc) = PdfDocument::open(&Source::open(f).unwrap()) else {
+            continue;
+        };
+        let n = doc.page_count();
+        if n == 0 {
+            continue;
+        }
+        let chosen: Vec<usize> = (0..n).rev().chain(0..n.min(2)).collect();
+        let Ok(whole) = doc.write_pages(&chosen) else {
+            continue;
+        };
+        assert_eq!(
+            doc.write_size(&chosen).unwrap(),
+            whole.len() as u64,
+            "{}: size",
+            f.display()
+        );
+        let mut w = doc.page_writer(&chosen).unwrap();
+        let mut made = Vec::new();
+        let mut last = 0.0;
+        loop {
+            // One page at a time, or less when the output grows big.
+            let done = doc.write_step(&mut w, 1, 4096).unwrap();
+            made.extend(w.take_output());
+            assert!(w.progress() >= last && w.progress() <= 1.0);
+            last = w.progress();
+            if done {
+                break;
+            }
+            assert!(last < 1.0, "complete only when done");
+        }
+        assert_eq!(last, 1.0);
+        assert!(made == whole, "{}: stepped copy differs", f.display());
+        assert_eq!(w.len(), whole.len() as u64);
+        checked += 1;
+    }
+    assert!(checked >= 50, "only {checked} files");
+}
+
+#[test]
+fn stepping_is_refused_like_the_whole_copy() {
+    let open = |p: &str| PdfDocument::open(&Source::open(root().join(p)).unwrap()).unwrap();
+    let locked = open("tests/corpus/write/encrypted.pdf");
+    assert!(matches!(locked.page_writer(&[0]), Err(Error::Protected)));
+    assert!(matches!(locked.write_size(&[0]), Err(Error::Protected)));
+    let book = open("tests/corpus/write/objstreams.pdf");
+    assert!(matches!(book.page_writer(&[5]), Err(Error::OutOfRange)));
+    assert!(matches!(book.write_size(&[]), Err(Error::OutOfRange)));
+}

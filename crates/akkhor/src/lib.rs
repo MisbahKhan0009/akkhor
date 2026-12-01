@@ -35,6 +35,7 @@ pub use akkhor_cbz as cbz;
 
 use std::path::Path;
 
+pub mod fingerprint;
 #[cfg(feature = "flow")]
 mod flowbook;
 #[cfg(feature = "flow")]
@@ -46,6 +47,10 @@ pub mod links;
 pub mod outline;
 #[cfg(feature = "flow")]
 pub mod parts;
+#[cfg(feature = "flow")]
+pub mod peek;
+#[cfg(feature = "flow")]
+pub mod quote;
 #[cfg(feature = "flow")]
 pub mod reading;
 #[cfg(feature = "flow")]
@@ -112,24 +117,43 @@ impl Book {
     }
 }
 
-/// Containers that are recognised but not read, by their first bytes.
-fn unsupported(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(b"\xeaDRMION\xee") {
-        return Some("KFX (DRM)");
+/// A container the engine recognises but does not read, by its first
+/// bytes, or by its name when its bytes say nothing clearer: the format
+/// code, the name for messages, and whether it is DRM.
+pub(crate) fn unsupported(
+    bytes: &[u8],
+    name: Option<&str>,
+) -> Option<(&'static str, &'static str, bool)> {
+    if bytes.starts_with(b"\xeaDRMION\xee") {
+        return Some(("kfx", "KFX (DRM)", true));
     }
-    if b.starts_with(b"CONT\x02\x00") || b.starts_with(b"CONT\x01\x00") {
-        return Some("KFX");
+    if bytes.starts_with(b"CONT\x02\x00") || bytes.starts_with(b"CONT\x01\x00") {
+        return Some(("kfx", "KFX", false));
     }
-    if b.starts_with(b"TPZ") {
-        return Some("Topaz");
+    if bytes.starts_with(b"TPZ") {
+        return Some(("topaz", "Topaz", false));
     }
-    if b.starts_with(b"Rar!") {
-        return Some("CBR (RAR)");
+    if bytes.starts_with(b"Rar!") {
+        return Some(("cbr", "CBR (RAR)", false));
     }
-    if b.starts_with(b"7z\xbc\xaf") {
-        return Some("CB7 (7-Zip)");
+    if bytes.starts_with(b"7z\xbc\xaf") {
+        return Some(("cb7", "CB7 (7-Zip)", false));
     }
-    None
+    let ext = name?.rsplit_once('.')?.1.to_ascii_lowercase();
+    let by_name = match ext.as_str() {
+        "kfx" | "kfx-zip" => ("kfx", "KFX", false),
+        "tpz" | "azw1" => ("topaz", "Topaz", false),
+        "cbr" => ("cbr", "CBR (RAR)", false),
+        "cb7" => ("cb7", "CB7 (7-Zip)", false),
+        _ => return None,
+    };
+    // The name only counts when the bytes are not a book the engine
+    // reads: a comic named .cbr is often a zip, and opens as one.
+    match sniff(bytes, None) {
+        Some(Format::Pdf | Format::Epub | Format::Mobi | Format::Fb2) => None,
+        Some(Format::Cbz) if by_name.0 != "kfx" => None,
+        _ => Some(by_name),
+    }
 }
 
 /// Opens a book from a file path. The file is memory-mapped, not read.
@@ -157,7 +181,7 @@ pub fn open_source_with_password(
     password: &str,
 ) -> Result<Book> {
     let _ = password;
-    if let Some(what) = unsupported(source.bytes()) {
+    if let Some((_, what, _)) = unsupported(source.bytes(), name) {
         return Err(Error::Unsupported(what));
     }
     let format = sniff(source.bytes(), name).ok_or(Error::UnknownFormat)?;

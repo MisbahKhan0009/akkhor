@@ -255,12 +255,59 @@ public class NativeTest {
         Native.close(copy);
         check(Native.pdfWritePages(pdf, new int[] {7}, out) == -1, "a page out of range");
         check(Native.pdfWritePages(pdf, new int[] {-1}, out) == -1, "a negative page");
+        check(Native.pdfWritePages(pdf, null, out) == -1 && Native.lastErrorKind() == 11, "no pages");
+        // Export with progress: the size is known first, the file comes a
+        // few pages at a time, and a stopped export leaves nothing.
+        int[] many = new int[20];
+        for (int i = 0; i < many.length; i++) many[i] = i % 2;
+        long expected = Native.pdfEstimateSize(pdf, many);
+        check(expected > 1000, "pdfEstimateSize: " + expected);
+        check(Native.pdfEstimateSize(pdf, new int[] {1, 0}) == new java.io.File(out).length(), "the estimate of a written copy");
+        String exported = System.getProperty("java.io.tmpdir") + "/akkhor-export.pdf";
+        new java.io.File(exported).delete();
+        long export = Native.pdfWriteStart(pdf, many, exported);
+        check(export != 0, "pdfWriteStart");
+        float progress = 0, last = 0;
+        int steps = 0;
+        while (export != 0 && steps < 100) {
+            progress = Native.pdfWriteNext(export);
+            steps++;
+            check(progress >= last && progress <= 1, "progress goes up: " + progress);
+            if (progress < 0 || progress >= 1) break;
+            check(new java.io.File(exported + ".part").exists() && !new java.io.File(exported).exists(),
+                  "a partial file while writing");
+            last = progress;
+        }
+        check(progress == 1f && steps >= 3, "pdfWriteNext to the end: " + progress + " after " + steps);
+        check(new java.io.File(exported).length() == expected, "the estimate is the size: "
+              + new java.io.File(exported).length() + " vs " + expected);
+        long reread = Native.openPath(exported, null);
+        check(reread != 0 && Native.count(reread) == 20, "the export opens");
+        Native.close(reread);
+        check(Native.pdfWriteNext(export) == -1 && Native.lastErrorKind() == 11, "a finished export is gone");
+        String stopped = System.getProperty("java.io.tmpdir") + "/akkhor-stopped.pdf";
+        long export2 = Native.pdfWriteStart(pdf, many, stopped);
+        float first = Native.pdfWriteNext(export2);
+        check(first > 0 && first < 1 && new java.io.File(stopped + ".part").exists(), "a first step: " + first);
+        Native.pdfWriteCancel(export2);
+        check(!new java.io.File(stopped + ".part").exists() && !new java.io.File(stopped).exists(),
+              "pdfWriteCancel deletes the partial file");
+        Native.pdfWriteCancel(export2);
+        check(Native.pdfWriteStart(pdf, new int[] {9}, stopped) == 0 && Native.lastErrorKind() == 7, "export: a page out of range");
+        check(Native.pdfEstimateSize(pdf, null) == -1 && Native.lastErrorKind() == 11, "estimate: no pages");
+        // Closing the book stops its exports.
+        long export3 = Native.pdfWriteStart(pdf, many, stopped);
+        Native.pdfWriteNext(export3);
         Native.close(pdf);
+        check(!new java.io.File(stopped + ".part").exists(), "close stops an export");
+        check(Native.pdfWriteNext(export3) == -1, "an export of a closed book");
         long locked = Native.openPath(root + "/tests/corpus/write/encrypted.pdf", null);
         check(locked != 0, "an encrypted PDF with an empty password opens");
         check(Native.pdfWritePages(locked, new int[] {0}, out) == -1, "but is not copied");
         check(String.valueOf(Native.lastError()).contains("protected"), "lastError: " + Native.lastError());
         check(Native.lastErrorKind() == 2, "kind: protected");
+        check(Native.pdfWriteStart(locked, new int[] {0}, out) == 0 && Native.lastErrorKind() == 2, "nor exported");
+        check(Native.pdfEstimateSize(locked, new int[] {0}) == -1 && Native.lastErrorKind() == 2, "nor measured");
         Native.close(locked);
 
         // Read aloud: a word inside a sentence as a place.
@@ -312,6 +359,53 @@ public class NativeTest {
         check(String.valueOf(Native.lastError()).contains("CBR"), "lastError names it: " + Native.lastError());
         check(Native.lastErrorKind() == 5, "kind: unsupported");
         java.nio.file.Files.delete(rar);
+
+        // A look at files without opening them (6b.6).
+        String drm = Native.peek(root + "/tests/corpus/peek/adobe-drm.epub");
+        check(drm != null && drm.contains("\"protected\":true") && drm.contains("\"title\":\"The River Village\"")
+              && drm.contains("\"has_cover\":true") && drm.contains("\"error\":2"), "peek: a DRM EPUB: " + drm);
+        String kindle = Native.peek(root + "/tests/corpus/peek/drm.azw3");
+        check(kindle != null && kindle.contains("\"format\":\"mobi\"") && kindle.contains("\"protected\":true"), "peek: Kindle DRM: " + kindle);
+        String needsPassword = Native.peek(secret);
+        check(needsPassword != null && needsPassword.contains("\"password\":true") && needsPassword.contains("\"error\":3"),
+              "peek: a password: " + needsPassword);
+        String damaged = Native.peek(root + "/tests/corpus/peek/damaged.epub");
+        check(damaged != null && damaged.contains("\"error\":1"), "peek: damaged: " + damaged);
+        String fine = Native.peek(root + "/tests/corpus/formats/manga.cbz");
+        check(fine != null && fine.contains("\"supported\":true") && fine.contains("\"error\":0"), "peek: a comic: " + fine);
+        java.nio.file.Path kfx = java.nio.file.Files.createTempFile("akkhor", ".azw");
+        java.nio.file.Files.write(kfx, "CONT\u0002\u0000 not readable".getBytes("ISO-8859-1"));
+        String unsupported = Native.peek(kfx.toString());
+        check(unsupported != null && unsupported.contains("\"format\":\"kfx\"") && unsupported.contains("\"supported\":false")
+              && unsupported.contains("\"error\":5"), "peek: KFX: " + unsupported);
+        java.nio.file.Files.delete(kfx);
+        check(Native.peek(root + "/no/such/book.epub") == null && Native.lastErrorKind() == 6, "peek: a missing file");
+        check(Native.peek(null) == null && Native.lastErrorKind() == 11, "peek: null");
+        check(Native.peekFd(-1, "x.epub") == null && Native.lastErrorKind() == 11, "peekFd: no descriptor");
+        check(Native.peekFd(987_654, "x.epub") == null && Native.lastErrorKind() == 10, "peekFd: a closed descriptor");
+        check(Native.openFd(-1, "x.epub", null) == 0 && Native.lastErrorKind() == 11, "openFd: no descriptor");
+        check(Native.renderPeekCover(root + "/tests/corpus/peek/adobe-drm.epub", new Object()) == -1,
+              "a peek cover needs an Android bitmap");
+
+        // Fingerprints and quotes (6b.8).
+        String fp = Native.fingerprint(root + "/tests/corpus/formats/src/en.epub");
+        check(fp != null && fp.matches("[0-9a-f]{16}"), "fingerprint: " + fp);
+        java.nio.file.Path moved = java.nio.file.Files.createTempFile("akkhor-moved", ".epub");
+        java.nio.file.Files.copy(java.nio.file.Paths.get(root + "/tests/corpus/formats/src/en.epub"), moved,
+                                 java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        check(fp != null && fp.equals(Native.fingerprint(moved.toString())), "a moved file keeps its fingerprint");
+        java.nio.file.Files.delete(moved);
+        check(!String.valueOf(fp).equals(Native.fingerprint(root + "/tests/corpus/formats/src/bn.epub")), "another book, another fingerprint");
+        check(Native.fingerprint(root + "/no/such/file") == null && Native.lastErrorKind() == 6, "fingerprint of a missing file");
+        check(Native.fingerprintFd(-1) == null && Native.lastErrorKind() == 11, "fingerprintFd: no descriptor");
+        check(Native.fingerprintFd(987_654) == null && Native.lastErrorKind() == 10, "fingerprintFd: a closed descriptor");
+        long qb = Native.openPath(root + "/tests/fixtures/indic-sample.epub", null);
+        String quote = Native.findQuote(qb, "প্রথম অধ্যায়", null, null);
+        check(quote != null && quote.startsWith("{\"start\":\"akkhor:1/c0/b0/o0\",\"end\":\"akkhor:1/c0/b0/o"), "findQuote: " + quote);
+        check(Native.format(999_999) == -1, "a failure first");
+        check(Native.findQuote(qb, "এই কথা বইয়ে নেই", "", "") == null && Native.lastErrorKind() == 0, "a quote not in the book");
+        check(Native.findQuote(999_999, "x", "", "") == null && Native.lastErrorKind() == 11, "findQuote of a bad handle");
+        Native.close(qb);
 
         // Strings: UTF-8 bytes against UTF-16 units.
         check(Native.utf16Offset("আ😀b", 7) == 3, "utf16Offset");

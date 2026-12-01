@@ -50,87 +50,32 @@ enum Kind {
 
 /// The pages (0-based, in the given order, repeats allowed) as a new PDF.
 pub(crate) fn pages(pdf: &Pdf, chosen: &[usize]) -> Result<Vec<u8>> {
-    let xref = pdf.xref();
-    if xref.is_encrypted() {
-        return Err(Error::Protected);
-    }
-    let all = pdf.pages();
-    if chosen.is_empty() || chosen.iter().any(|&i| i >= all.len()) {
-        return Err(Error::OutOfRange);
-    }
-    let mut w = Writer::new(xref);
-    // 1: catalogue, 2: page tree, 3..: the pages, in order.
-    w.next = 3 + chosen.len() as u32;
-    let page_numbers: Vec<u32> = (0..chosen.len() as u32).map(|i| 3 + i).collect();
-    for (&index, &number) in chosen.iter().zip(&page_numbers) {
-        if let Some(id) = all.get(index).and_then(|p| p.raw().obj_id()) {
-            w.map.entry(key(id)).or_insert(number);
-        }
-    }
-    for (&index, &number) in chosen.iter().zip(&page_numbers) {
-        let page = all.get(index).ok_or(Error::OutOfRange)?;
-        w.page(number, page.raw())?;
-        w.drain()?;
-    }
-
-    w.begin(2);
-    w.out.extend_from_slice(b"<< /Type /Pages /Kids [");
-    for n in &page_numbers {
-        write!(w.out, " {n} 0 R").ok();
-    }
-    write!(w.out, " ] /Count {} >>", page_numbers.len()).ok();
-    w.end();
-
-    // The catalogue: optional content (so hidden layers stay hidden) and,
-    // when form widgets were copied, a form listing them.
-    let catalog = xref.get::<Dict<'_>>(xref.root_id());
-    let mut extra = Vec::new();
-    std::mem::swap(&mut w.out, &mut extra);
-    if let Some(v) = catalog
-        .as_ref()
-        .and_then(|c| c.get_raw::<Object<'_>>(b"OCProperties"))
-    {
-        w.out.extend_from_slice(b" /OCProperties ");
-        w.value(v, 1);
-    }
-    if !w.widgets.is_empty() {
-        w.out.extend_from_slice(b" /AcroForm << /Fields [");
-        for n in w.widgets.clone() {
-            write!(w.out, " {n} 0 R").ok();
-        }
-        w.out.extend_from_slice(b" ]");
-        if let Some(form) = catalog
-            .as_ref()
-            .and_then(|c| c.get::<Dict<'_>>(b"AcroForm"))
-        {
-            for name in FORM_KEPT {
-                if let Some(v) = form.get_raw::<Object<'_>>(name) {
-                    w.out.push(b' ');
-                    name_bytes(&mut w.out, name);
-                    w.out.push(b' ');
-                    w.value(v, 2);
-                }
-            }
-        }
-        w.out.extend_from_slice(b" >>");
-    }
-    std::mem::swap(&mut w.out, &mut extra);
-    w.drain()?;
-    w.begin(1);
-    w.out.extend_from_slice(b"<< /Type /Catalog /Pages 2 0 R");
-    w.out.extend_from_slice(&extra);
-    w.out.extend_from_slice(b" >>");
-    w.end();
-    Ok(w.finish())
+    let mut w = PageWriter::new(pdf, chosen, false)?;
+    while !w.step(pdf, usize::MAX, usize::MAX)? {}
+    Ok(w.take_output())
 }
 
-fn key(id: ObjectIdentifier) -> (u32, i32) {
-    let r: hayro_syntax::object::ObjRef = id.into();
-    (r.obj_number, r.gen_number)
+/// A copy of chosen pages written a few pages at a time, so an app can
+/// show progress and stop: [`PageWriter::step`] copies pages and what they
+/// use, and after the last page writes the page tree, the catalogue and
+/// the cross-reference table. Output is handed out as it is made
+/// ([`PageWriter::take_output`]), so a big copy never sits in memory.
+///
+/// A writer belongs to the document it was made for: every step must be
+/// given that document.
+pub struct PageWriter {
+    st: State,
+    chosen: Vec<usize>,
+    /// The new object number of each chosen page.
+    page_numbers: Vec<u32>,
+    /// Chosen pages written so far.
+    done: usize,
+    finished: bool,
 }
 
-struct Writer<'a> {
-    xref: &'a XRef,
+/// What a copy has written and still owes, kept between steps.
+#[derive(Default)]
+struct State {
     /// Old object (number, generation) to new number.
     map: HashMap<(u32, i32), u32>,
     /// Objects given a number but not written yet.
@@ -138,24 +83,201 @@ struct Writer<'a> {
     /// Copied form widgets, listed in the copy's form.
     widgets: Vec<u32>,
     next: u32,
+    /// Bytes made and not yet handed out.
     out: Vec<u8>,
+    /// Bytes handed out (or, when only counting, skipped) before `out`.
+    flushed: usize,
+    /// Count the copy's size without keeping stream data.
+    count_only: bool,
     /// New number to byte offset; 0 for numbers never written.
     offsets: Vec<usize>,
 }
 
-impl<'a> Writer<'a> {
-    fn new(xref: &'a XRef) -> Self {
-        let mut out = Vec::with_capacity(1 << 16);
-        out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
-        Self {
-            xref,
-            map: HashMap::new(),
-            queue: Vec::new(),
-            widgets: Vec::new(),
-            next: 1,
-            out,
-            offsets: Vec::new(),
+impl PageWriter {
+    /// A copy of `chosen` pages of `pdf`, nothing written yet but the
+    /// header. With `count_only`, streams are counted, not copied: the
+    /// writer then measures the copy's exact size cheaply.
+    pub(crate) fn new(pdf: &Pdf, chosen: &[usize], count_only: bool) -> Result<Self> {
+        let xref = pdf.xref();
+        if xref.is_encrypted() {
+            return Err(Error::Protected);
         }
+        let all = pdf.pages();
+        if chosen.is_empty() || chosen.iter().any(|&i| i >= all.len()) {
+            return Err(Error::OutOfRange);
+        }
+        let mut st = State {
+            count_only,
+            out: Vec::with_capacity(1 << 16),
+            ..State::default()
+        };
+        st.out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+        // 1: catalogue, 2: page tree, 3..: the pages, in order.
+        st.next = 3 + chosen.len() as u32;
+        let page_numbers: Vec<u32> = (0..chosen.len() as u32).map(|i| 3 + i).collect();
+        for (&index, &number) in chosen.iter().zip(&page_numbers) {
+            if let Some(id) = all.get(index).and_then(|p| p.raw().obj_id()) {
+                st.map.entry(key(id)).or_insert(number);
+            }
+        }
+        Ok(Self {
+            st,
+            chosen: chosen.to_vec(),
+            page_numbers,
+            done: 0,
+            finished: false,
+        })
+    }
+
+    /// Copies pages until `max_pages` are done or `max_bytes` of output
+    /// are waiting, then, after the last page, ends the file. True when
+    /// the file is complete.
+    pub(crate) fn step(&mut self, pdf: &Pdf, max_pages: usize, max_bytes: usize) -> Result<bool> {
+        if self.finished {
+            return Ok(true);
+        }
+        let xref = pdf.xref();
+        let all = pdf.pages();
+        let mut w = Writer {
+            xref,
+            st: &mut self.st,
+        };
+        let mut n = 0;
+        while self.done < self.chosen.len() && n < max_pages.max(1) {
+            if n > 0 && w.out.len() >= max_bytes {
+                return Ok(false);
+            }
+            let page = all.get(self.chosen[self.done]).ok_or(Error::OutOfRange)?;
+            w.page(self.page_numbers[self.done], page.raw())?;
+            w.drain()?;
+            if w.count_only {
+                w.flushed += w.out.len();
+                w.out.clear();
+            }
+            self.done += 1;
+            n += 1;
+        }
+        if self.done < self.chosen.len() {
+            return Ok(false);
+        }
+        w.end_file(&self.page_numbers)?;
+        self.finished = true;
+        Ok(true)
+    }
+
+    /// The output made since the last call (all of it once the file is
+    /// complete and nothing was taken before).
+    pub fn take_output(&mut self) -> Vec<u8> {
+        let out = std::mem::take(&mut self.st.out);
+        self.st.flushed += out.len();
+        out
+    }
+
+    /// Bytes of the copy so far; its size once complete.
+    pub fn len(&self) -> u64 {
+        (self.st.flushed + self.st.out.len()) as u64
+    }
+
+    /// Whether nothing has been made yet (never: the header comes first).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How far the copy is, 0 to 1: pages done, 1 once the file is complete.
+    pub fn progress(&self) -> f32 {
+        if self.finished {
+            1.0
+        } else {
+            // The end of the file counts as one more page.
+            self.done as f32 / (self.chosen.len() + 1) as f32
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+}
+
+fn key(id: ObjectIdentifier) -> (u32, i32) {
+    let r: hayro_syntax::object::ObjRef = id.into();
+    (r.obj_number, r.gen_number)
+}
+
+/// The copy's state with the document it reads from, for one step.
+struct Writer<'a, 's> {
+    xref: &'a XRef,
+    st: &'s mut State,
+}
+
+impl std::ops::Deref for Writer<'_, '_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        self.st
+    }
+}
+
+impl std::ops::DerefMut for Writer<'_, '_> {
+    fn deref_mut(&mut self) -> &mut State {
+        self.st
+    }
+}
+
+impl<'a> Writer<'a, '_> {
+    /// After the last page: the page tree, the catalogue and the
+    /// cross-reference table.
+    fn end_file(&mut self, page_numbers: &[u32]) -> Result<()> {
+        let xref = self.xref;
+        self.begin(2);
+        self.out.extend_from_slice(b"<< /Type /Pages /Kids [");
+        for n in page_numbers {
+            write!(self.out, " {n} 0 R").ok();
+        }
+        write!(self.out, " ] /Count {} >>", page_numbers.len()).ok();
+        self.end();
+
+        // The catalogue: optional content (so hidden layers stay hidden) and,
+        // when form widgets were copied, a form listing them.
+        let catalog = xref.get::<Dict<'_>>(xref.root_id());
+        let mut extra = Vec::new();
+        std::mem::swap(&mut self.out, &mut extra);
+        if let Some(v) = catalog
+            .as_ref()
+            .and_then(|c| c.get_raw::<Object<'_>>(b"OCProperties"))
+        {
+            self.out.extend_from_slice(b" /OCProperties ");
+            self.value(v, 1);
+        }
+        if !self.widgets.is_empty() {
+            self.out.extend_from_slice(b" /AcroForm << /Fields [");
+            for n in self.widgets.clone() {
+                write!(self.out, " {n} 0 R").ok();
+            }
+            self.out.extend_from_slice(b" ]");
+            if let Some(form) = catalog
+                .as_ref()
+                .and_then(|c| c.get::<Dict<'_>>(b"AcroForm"))
+            {
+                for name in FORM_KEPT {
+                    if let Some(v) = form.get_raw::<Object<'_>>(name) {
+                        self.out.push(b' ');
+                        name_bytes(&mut self.out, name);
+                        self.out.push(b' ');
+                        self.value(v, 2);
+                    }
+                }
+            }
+            self.out.extend_from_slice(b" >>");
+        }
+        std::mem::swap(&mut self.out, &mut extra);
+        self.drain()?;
+        self.begin(1);
+        self.out
+            .extend_from_slice(b"<< /Type /Catalog /Pages 2 0 R");
+        self.out.extend_from_slice(&extra);
+        self.out.extend_from_slice(b" >>");
+        self.end();
+        self.finish();
+        Ok(())
     }
 
     fn begin(&mut self, number: u32) {
@@ -163,7 +285,8 @@ impl<'a> Writer<'a> {
         if self.offsets.len() <= n {
             self.offsets.resize(n + 1, 0);
         }
-        self.offsets[n] = self.out.len();
+        let at = self.flushed + self.out.len();
+        self.offsets[n] = at;
         writeln!(self.out, "{number} 0 obj").ok();
     }
 
@@ -282,7 +405,8 @@ impl<'a> Writer<'a> {
         let dropped: Vec<&[u8]> = ANNOT_DROPPED.iter().copied().chain([&b"T"[..]]).collect();
         self.dict(d, &dropped, depth);
         // Reopen the dictionary.
-        self.out.truncate(self.out.len() - 3);
+        let reopened = self.out.len() - 3;
+        self.out.truncate(reopened);
         let mut names = Vec::new();
         let mut node = Some(d.clone());
         for _ in 0..32 {
@@ -334,9 +458,14 @@ impl<'a> Writer<'a> {
                     let data = s.raw_data();
                     self.dict(s.dict(), &[b"Length"], 1);
                     // Reopen the dictionary to add the true length.
-                    self.out.truncate(self.out.len() - 3);
+                    let reopened = self.out.len() - 3;
+                    self.out.truncate(reopened);
                     write!(self.out, " /Length {} >>\nstream\n", data.len()).ok();
-                    self.out.extend_from_slice(&data);
+                    if self.count_only {
+                        self.flushed += data.len();
+                    } else {
+                        self.out.extend_from_slice(&data);
+                    }
                     self.out.extend_from_slice(b"\nendstream");
                 }
                 Some(Object::Dict(d)) if kind != Kind::Plain => self.annotation(&d, kind, 1),
@@ -427,24 +556,24 @@ impl<'a> Writer<'a> {
         self.out.extend_from_slice(b" >>");
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(&mut self) {
         let size = self.offsets.len().max(self.next as usize);
         self.offsets.resize(size, 0);
-        let start = self.out.len();
+        let start = self.flushed + self.out.len();
         write!(self.out, "xref\n0 {size}\n0000000000 65535 f\r\n").ok();
-        for &o in &self.offsets[1..] {
+        let st = &mut *self.st;
+        for &o in &st.offsets[1..] {
             if o == 0 {
-                self.out.extend_from_slice(b"0000000000 00000 f\r\n");
+                st.out.extend_from_slice(b"0000000000 00000 f\r\n");
             } else {
-                write!(self.out, "{o:010} 00000 n\r\n").ok();
+                write!(st.out, "{o:010} 00000 n\r\n").ok();
             }
         }
         write!(
-            self.out,
+            st.out,
             "trailer\n<< /Size {size} /Root 1 0 R /Info << /Producer (Akkhor) >> >>\nstartxref\n{start}\n%%EOF\n"
         )
         .ok();
-        self.out
     }
 }
 

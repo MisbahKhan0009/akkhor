@@ -95,6 +95,35 @@ object Native {
      *  has no cover (draw a placeholder); -1 on error. */
     external fun renderCover(handle: Long, bitmap: Bitmap): Long
 
+    // --- library: files looked at, not opened -----------------------
+
+    /** What a file is without opening the book, JSON {format, supported,
+     *  protected, password, title, authors[], language, has_cover, error}:
+     *  for a library scan and the X01 (protected), X03 (supported false),
+     *  X02 (damaged) and X10 (password) screens. `error` is the
+     *  lastErrorKind opening would give, 0 when the book opens. Reads only
+     *  the book's description (EPUB package, Kindle headers, PDF info,
+     *  ComicInfo). Null only when the file can't be read (kind 6 or 10). */
+    external fun peek(path: String): String?
+
+    /** peek for a file descriptor; `name` (the display name) helps
+     *  recognise KFX, Topaz, CBR and CB7 by extension. */
+    external fun peekFd(fd: Int, name: String?): String?
+
+    /** Draws the cover of a book that may not open (DRM, password),
+     *  as renderCover: an EPUB cover that is not encrypted, a Kindle
+     *  cover record, else the book's own cover. (width shl 32) or height;
+     *  0 when there is none to draw; -1 on error. */
+    external fun renderPeekCover(path: String, bitmap: Bitmap): Long
+
+    /** 16 hex digits naming the file's content (size, first and last
+     *  64 KB, a PDF's /ID): relink a moved file, spot duplicates and
+     *  changed files. Under 1 ms. Null on error. */
+    external fun fingerprint(path: String): String?
+
+    /** fingerprint of a descriptor; its read position is left alone. */
+    external fun fingerprintFd(fd: Int): String?
+
     /** The table of contents of any book, in book order, JSON [{title,
      *  level, locator, progress}]: a PDF's outline (page locators;
      *  convertLocator for Reflow), an EPUB's nav or NCX, a Kindle book's
@@ -144,6 +173,23 @@ object Native {
      *  encrypted PDFs are refused (lastError says so), as are pages out of
      *  range. Write to the app's cache, then share the file. */
     external fun pdfWritePages(handle: Long, pages: IntArray, path: String): Long
+
+    /** The exact size in bytes of the PDF these pages make (every object
+     *  they use, counted once), for the page range screen; -1 on error
+     *  (kind 2 encrypted, 7 a page out of range). */
+    external fun pdfEstimateSize(handle: Long, pages: IntArray): Long
+
+    /** Starts writing pages as a new PDF at [path], with progress; an
+     *  export id, 0 on error (kind 2 for an encrypted PDF). */
+    external fun pdfWriteStart(handle: Long, pages: IntArray, path: String): Long
+
+    /** Writes a few more pages: progress 0 to 1; 1 when the file is
+     *  complete at its path (the export is over); -1 on error (the
+     *  partial file is deleted). Call it again until 1, off the UI thread. */
+    external fun pdfWriteNext(export: Long): Float
+
+    /** Stops an export and deletes its partial file; harmless after 1. */
+    external fun pdfWriteCancel(export: Long)
 
     // --- reflowed text (EPUB, TXT, PDF reflow) -------------------------
 
@@ -252,6 +298,14 @@ object Native {
 
     /** The text between two places, across chapters or pages. */
     external fun textOfRange(handle: Long, start: String, end: String): String?
+
+    /** Where a stored quote is now, JSON {start, end}, or null when it
+     *  is not in the book or its context doesn't single one place out
+     *  (lastErrorKind then 0). `before` and `after` are the text stored
+     *  around it; with neither, only a quote found once counts. Indic
+     *  spellings fold as in search. Reflowed books give reflow places,
+     *  PDFs page places. Reads the whole book: call off the UI thread. */
+    external fun findQuote(handle: Long, quote: String, before: String?, after: String?): String?
 
     /** Boxes [x, y, w, h, ...] of a range on screen `screen` of the
      *  laid-out unit (pixels), or on its PDF page (points). */

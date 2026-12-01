@@ -287,7 +287,7 @@ impl Book {
 
 /// A picture fitted inside `mw` x `mh`, never enlarged.
 #[allow(dead_code)]
-fn fit(bytes: &[u8], mw: u32, mh: u32) -> Option<Cover> {
+pub(crate) fn fit(bytes: &[u8], mw: u32, mh: u32) -> Option<Cover> {
     // Comic covers may be big scans.
     let img = crate::flow::image::decode_up_to(bytes, 40_000_000)?;
     let scale = (mw as f32 / img.width.max(1) as f32)

@@ -69,6 +69,9 @@ pub struct MobiBook {
     header: Header,
     pub kind: Kind,
     pub metadata: Metadata,
+    /// Kindle DRM: only [`peek`](Self::peek) gives such a book, and its
+    /// text is never read.
+    pub protected: bool,
     /// Absolute record number of the first picture.
     first_image: Option<usize>,
     text: OnceLock<std::result::Result<Text, String>>,
@@ -85,6 +88,17 @@ struct Text {
 
 impl MobiBook {
     pub fn open(source: Source) -> Result<Self> {
+        let book = Self::peek(source)?;
+        if book.protected {
+            return Err(Error::Protected);
+        }
+        Ok(book)
+    }
+
+    /// Reads the headers and metadata only, even of a book with Kindle
+    /// DRM (`protected` is then set, and its text must not be read; its
+    /// pictures, the cover among them, are not encrypted).
+    pub fn peek(source: Source) -> Result<Self> {
         source.advise_random();
         let db = PalmDb::open(source)?;
         let kind = match &db.kind {
@@ -93,9 +107,7 @@ impl MobiBook {
             _ => return Err(Error::malformed("not a MOBI or PalmDOC book")),
         };
         let first = Header::parse(db.record(0)).ok_or(Error::malformed("no MOBI header"))?;
-        if kind == Kind::Kf7 && first.encryption != 0 {
-            return Err(Error::Protected);
-        }
+        let mut protected = kind == Kind::Kf7 && first.encryption != 0;
         // Combined files: read the KF8 half when there is a sound one.
         let mut base = 0;
         let mut header = first.clone();
@@ -105,9 +117,7 @@ impl MobiBook {
         } else if let Some(b) = first.exth.kf8_boundary.filter(|&b| b != NONE && b > 0)
             && let Some(h) = Header::parse(db.record(b as usize)).filter(|h| h.version >= 8)
         {
-            if h.encryption != 0 {
-                return Err(Error::Protected);
-            }
+            protected |= h.encryption != 0;
             base = b as usize;
             header = h;
             kind = Kind::Kf8;
@@ -143,12 +153,16 @@ impl MobiBook {
             header,
             kind,
             metadata,
+            protected,
             first_image,
             text: OnceLock::new(),
         })
     }
 
     fn text(&self) -> Result<&Text> {
+        if self.protected {
+            return Err(Error::Protected);
+        }
         self.text
             .get_or_init(|| self.load().map_err(|e| e.to_string()))
             .as_ref()
