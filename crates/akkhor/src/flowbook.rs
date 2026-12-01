@@ -15,7 +15,8 @@ pub trait FlowBook {
     fn chapter(&self, index: usize) -> Result<Document>;
     /// The pictures of chapter `index`, if the format has any.
     fn images(&self, index: usize) -> Option<Box<dyn ImageProvider + '_>>;
-    /// A size for each chapter (bytes of text, roughly), for progress.
+    /// A size for each chapter (bytes of its source, roughly), for progress
+    /// and for cutting long chapters into parts.
     fn chapter_sizes(&self) -> Vec<u64>;
 }
 
@@ -83,7 +84,9 @@ impl FlowBook for crate::TextBook {
         None
     }
     fn chapter_sizes(&self) -> Vec<u64> {
-        vec![1]
+        // The text's length, so a long file is read in parts.
+        let len: usize = self.document.blocks.iter().map(|b| b.text.len() + 1).sum();
+        vec![len.max(1) as u64]
     }
 }
 

@@ -17,8 +17,19 @@ use std::fmt;
 #[cfg(feature = "pdf")]
 use std::ops::Range;
 
-use crate::flow::Document;
+use crate::flow::{Document, Position};
+use crate::parts::{self, Part};
 use crate::{Book, Error, Result};
+
+/// A reading unit: what the app lays out at once. A chapter, or one part
+/// of a chapter too long to lay out quickly (see [`crate::parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unit {
+    pub chapter: usize,
+    pub part: usize,
+    /// How many parts the chapter has.
+    pub parts: usize,
+}
 
 /// A place in a book; see the module documentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -178,7 +189,13 @@ pub struct Reading {
     pdf_chapters: Vec<Range<usize>>,
     /// A measure of each chapter's length, for progress.
     weights: Vec<u64>,
+    /// Reading units in book order.
+    units: Vec<Unit>,
+    /// The first unit of each chapter.
+    first_unit: Vec<usize>,
     current: Option<Chapter>,
+    /// Where the parts of the kept chapter start (and its end).
+    bounds: Option<(usize, Vec<Position>)>,
 }
 
 impl Reading {
@@ -196,12 +213,102 @@ impl Reading {
             #[allow(unreachable_patterns)]
             _ => book.flow().map(|f| f.chapter_sizes()).unwrap_or_default(),
         };
+        // A PDF's reflow chapters are already a few pages each.
+        let split = !matches!(book.format(), crate::Format::Pdf);
+        let mut units = Vec::new();
+        let mut first_unit = Vec::with_capacity(weights.len());
+        for (chapter, &w) in weights.iter().enumerate() {
+            first_unit.push(units.len());
+            let parts = if split { parts::parts_for(w) } else { 1 };
+            units.extend((0..parts).map(|part| Unit {
+                chapter,
+                part,
+                parts,
+            }));
+        }
         Self {
             #[cfg(feature = "pdf")]
             pdf_chapters,
             weights,
+            units,
+            first_unit,
             current: None,
+            bounds: None,
         }
+    }
+
+    /// Reading units: chapters, long ones cut into parts. What the app
+    /// lays out at once.
+    pub fn unit_count(&self) -> usize {
+        self.units.len()
+    }
+
+    pub fn unit(&self, i: usize) -> Option<Unit> {
+        self.units.get(i).copied()
+    }
+
+    /// The unit index of `part` of `chapter`.
+    pub fn unit_index(&self, chapter: usize, part: usize) -> Option<usize> {
+        let u = self.units.get(*self.first_unit.get(chapter)? + part)?;
+        (u.chapter == chapter).then(|| self.first_unit[chapter] + part)
+    }
+
+    /// Where the parts of `chapter` start, plus its end.
+    fn bounds(&mut self, book: &Book, chapter: usize) -> Result<&[Position]> {
+        if self.bounds.as_ref().is_none_or(|(c, _)| *c != chapter) {
+            let parts = self
+                .units
+                .get(*self.first_unit.get(chapter).ok_or(Error::OutOfRange)?)
+                .map_or(1, |u| u.parts);
+            let doc = &self.chapter(book, chapter)?.document;
+            self.bounds = Some((chapter, parts::part_bounds(doc, parts)));
+        }
+        Ok(&self.bounds.as_ref().expect("just made").1)
+    }
+
+    /// Unit `i` as a document of its own, with where it sits in its chapter.
+    pub fn part(&mut self, book: &Book, i: usize) -> Result<Part> {
+        let u = self.unit(i).ok_or(Error::OutOfRange)?;
+        if u.parts == 1 {
+            let doc = &self.chapter(book, u.chapter)?.document;
+            let n = doc.blocks.len();
+            let end = match n {
+                0 => Position::new(0, 0),
+                _ => Position::new(n - 1, doc.blocks[n - 1].text.len()),
+            };
+            return Ok(Part {
+                doc: doc.clone(),
+                start: Position::new(0, 0),
+                end,
+            });
+        }
+        let b = self.bounds(book, u.chapter)?;
+        let (start, end) = (b[u.part], b[u.part + 1]);
+        let doc = &self.chapter(book, u.chapter)?.document;
+        Ok(Part::of(doc, start, end))
+    }
+
+    /// The unit holding a reflow place (the last unit its position reaches,
+    /// so a place at a cut opens the part after it).
+    pub fn unit_of(&mut self, book: &Book, loc: Locator) -> Result<usize> {
+        let Locator::Flow {
+            chapter,
+            block,
+            offset,
+        } = self.clamp(book, loc)?
+        else {
+            return Err(Error::OutOfRange);
+        };
+        let first = self.first_unit[chapter];
+        let parts = self.units[first].parts;
+        if parts == 1 {
+            return Ok(first);
+        }
+        let p = Position::new(block, offset);
+        let b = self.bounds(book, chapter)?;
+        // The last part starting at or before p.
+        let part = b[1..parts].partition_point(|s| *s <= p);
+        Ok(first + part)
     }
 
     /// Reflowed chapters: EPUB chapters, one for a text file, a PDF's

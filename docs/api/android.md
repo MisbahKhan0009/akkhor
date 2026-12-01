@@ -137,10 +137,21 @@ Two views:
   `pdfTextBetween`, `pdfSearch` work on its text.
 - **Reflowed text** (EPUB, TXT, MOBI, FB2, PDF "Reflow"):
   `layoutChapter(handle, chapter, width, height, options)` lays out one
-  chapter into screens;
+  reading unit into screens;
   `renderFlowPage` draws a screen; `hitTest`, `wordAt`, `selectionRects`,
-  `textBetween`, `search` work on the laid-out chapter. `chapterCount`
-  gives the chapters.
+  `textBetween` work on the laid-out unit, `search` on any unit.
+  `chapterCount` gives the units.
+
+**Units.** A unit is a chapter, or a part of one too long to lay out
+quickly: a chapter over 96 KB is cut into equal parts at paragraph starts
+(inside a paragraph, at a space, only when one paragraph is longer than a
+part). A 2.6 MB text file is about 27 units and its first screen comes
+in one part's time. Locators and packed positions still name book
+chapters, so a place saved before a split opens in the same spot;
+`chapterOfLocator` gives the unit to lay out for a place.
+`chapterScreenCount(handle, chapter, width, height, options)` counts a
+unit's screens without touching the laid-out one, for page numbers
+across the book on a background thread.
 
 **Locators** are the one value to store for a place:
 `akkhor:1/c3/b12/o340` in reflowed text, `akkhor:1/p7/o0` on a PDF page.
@@ -150,8 +161,8 @@ size and theme changes.
 ```kotlin
 // Save: where the current screen starts.
 val place = Native.locatorOfScreen(book, screen)
-// Restore: lay out its chapter, then find its screen.
-Native.layoutChapter(book, chapterOf(place), w, h, fontSize)
+// Restore: lay out its unit, then find its screen.
+Native.layoutChapter(book, Native.chapterOfLocator(book, place), w, h, options)
 val screen = Native.screenOfLocator(book, place)
 // Scrubber and "time left".
 val progress = Native.progressOf(book, place)        // 0 to 1

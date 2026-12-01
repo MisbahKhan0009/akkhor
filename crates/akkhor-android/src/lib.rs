@@ -101,13 +101,56 @@ struct FlowState {
     pages: Vec<Page>,
     width: u32,
     height: u32,
-    /// EPUB chapter the pages belong to (for resolving its images).
+    /// The book chapter the pages belong to (for its images and locators).
     chapter: usize,
-    /// The laid-out chapter, for hit-testing, selection and copy.
-    doc: akkhor::flow::Document,
+    /// The laid-out reading unit (`layoutChapter`'s index).
+    unit: usize,
+    /// Whether it is the chapter's last part.
+    last: bool,
+    /// The laid-out text, for hit-testing, selection and copy, with where
+    /// it sits in its chapter. Positions crossing JNI are chapter positions.
+    part: akkhor::parts::Part,
     /// A PDF's reflow chapter, with its map back to the pages.
     #[cfg(feature = "pdf")]
     reflow: Option<(usize, akkhor::pdf::reflow::Reflow)>,
+}
+
+#[cfg(feature = "flow")]
+impl FlowState {
+    fn new() -> Self {
+        FlowState {
+            fonts: font_set(),
+            glyphs: GlyphCache::default(),
+            pages: Vec::new(),
+            width: 0,
+            height: 0,
+            chapter: 0,
+            unit: 0,
+            last: true,
+            part: Default::default(),
+            #[cfg(feature = "pdf")]
+            reflow: None,
+        }
+    }
+
+    /// A chapter position from the app as one in the laid-out part.
+    fn local(&self, v: jlong) -> akkhor::flow::Position {
+        self.part.clamp_local(unpack(v))
+    }
+
+    /// A position in the laid-out part, packed for the app.
+    fn packed(&self, p: akkhor::flow::Position) -> jlong {
+        pack(self.part.to_chapter(p))
+    }
+
+    /// Whether a chapter position is shown by this part: from its start up
+    /// to, not including, its end (the next part's start), the chapter's
+    /// end included in its last part.
+    fn shows(&self, chapter: usize, p: akkhor::flow::Position) -> bool {
+        chapter == self.chapter
+            && p >= self.part.start
+            && (p < self.part.end || (self.last && p == self.part.end))
+    }
 }
 
 #[cfg(feature = "flow")]
@@ -909,8 +952,9 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_cancelRendering(
     }
 }
 
-/// Lays out one EPUB chapter (or a text file) for a screen of `width` x
-/// `height` pixels. Returns the number of pages.
+/// Lays out one reading unit (a chapter, or a part of a long one; see
+/// `chapterCount`) for a screen of `width` x `height` pixels. Returns the
+/// number of screens.
 #[cfg(feature = "flow")]
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_akkhor_Native_layoutChapter(
@@ -926,44 +970,128 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_layoutChapter(
         let json = unsafe { jstr(env, options) };
         let (opts, family) = layout_options(json.as_deref(), width, height)?;
         with_handle(h, |h| {
-            let _ = chapter; // unused in TXT-only builds
-            let flow = h.flow.get_or_insert_with(|| FlowState {
-                fonts: font_set(),
-                glyphs: GlyphCache::default(),
-                pages: Vec::new(),
-                width: 0,
-                height: 0,
-                chapter: 0,
-                doc: Default::default(),
-                #[cfg(feature = "pdf")]
-                reflow: None,
-            });
-            let doc = match &h.book {
-                #[cfg(feature = "pdf")]
-                Book::Pdf(p) => reflow_chapter(p, &mut flow.reflow, chapter.max(0) as usize)?
-                    .document
-                    .clone(),
-                #[allow(unreachable_patterns)]
-                book => book
-                    .flow()
-                    .ok_or("not a reflowable book")?
-                    .chapter(chapter.max(0) as usize)
-                    .map_err(Fail::from)?,
-            };
+            let unit = chapter.max(0) as usize;
+            let Handle {
+                book,
+                flow,
+                reading,
+            } = h;
+            let flow = flow.get_or_insert_with(FlowState::new);
+            let (part, book_chapter, last) = unit_part(book, reading, flow, unit)?;
             flow.fonts.set_family(family.as_deref());
-            let images: Option<Box<dyn akkhor::flow::ImageProvider + '_>> = match &h.book {
-                #[cfg(feature = "pdf")]
-                Book::Pdf(p) => Some(Box::new(p.reflow_images())),
-                #[allow(unreachable_patterns)]
-                book => book.flow().and_then(|f| f.images(chapter.max(0) as usize)),
-            };
-            flow.pages =
-                akkhor::flow::paginate_with_images(&doc, &opts, &flow.fonts, images.as_deref());
-            flow.chapter = chapter.max(0) as usize;
-            flow.doc = doc;
+            let images = flow_images(book, book_chapter);
+            flow.pages = akkhor::flow::paginate_with_images(
+                &part.doc,
+                &opts,
+                &flow.fonts,
+                images.as_deref(),
+            );
+            flow.chapter = book_chapter;
+            flow.unit = unit;
+            flow.last = last;
+            flow.part = part;
             flow.width = width.max(0) as u32;
             flow.height = height.max(0) as u32;
             Ok(flow.pages.len() as jint)
+        })
+    })
+}
+
+/// Unit `unit` as text to lay out: the part, its book chapter, and whether
+/// it ends the chapter. A PDF's reflow chapters are units of their own.
+#[cfg(feature = "flow")]
+fn unit_part(
+    book: &Book,
+    reading: &mut Option<akkhor::Reading>,
+    flow: &mut FlowState,
+    unit: usize,
+) -> Result<(akkhor::parts::Part, usize, bool), Fail> {
+    let _ = &flow;
+    #[cfg(feature = "pdf")]
+    #[allow(irrefutable_let_patterns)]
+    if let Book::Pdf(p) = book {
+        let doc = reflow_chapter(p, &mut flow.reflow, unit)?.document.clone();
+        let n = doc.blocks.len();
+        let end = match n {
+            0 => akkhor::flow::Position::new(0, 0),
+            _ => akkhor::flow::Position::new(n - 1, doc.blocks[n - 1].text.len()),
+        };
+        let part = akkhor::parts::Part {
+            doc,
+            start: akkhor::flow::Position::new(0, 0),
+            end,
+        };
+        return Ok((part, unit, true));
+    }
+    if book.flow().is_none() {
+        return Err("not a reflowable book".into());
+    }
+    let reading = reading.get_or_insert_with(|| akkhor::Reading::new(book));
+    let u = reading
+        .unit(unit)
+        .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "chapter out of range"))?;
+    let part = reading.part(book, unit).map_err(Fail::from)?;
+    Ok((part, u.chapter, u.part + 1 == u.parts))
+}
+
+/// The pictures of a book chapter, for layout and painting.
+#[cfg(feature = "flow")]
+fn flow_images(book: &Book, chapter: usize) -> Option<Box<dyn akkhor::flow::ImageProvider + '_>> {
+    let _ = chapter;
+    match book {
+        #[cfg(feature = "pdf")]
+        Book::Pdf(p) => Some(Box::new(p.reflow_images())),
+        #[allow(unreachable_patterns)]
+        book => book.flow().and_then(|f| f.images(chapter)),
+    }
+}
+
+/// How many screens unit `chapter` takes with these options, without
+/// changing what is laid out: for page numbers across the book, counted
+/// in the background.
+#[cfg(feature = "flow")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_akkhor_Native_chapterScreenCount(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    chapter: jint,
+    width: jint,
+    height: jint,
+    options: jstring,
+) -> jint {
+    guard(-1, || {
+        let json = unsafe { jstr(env, options) };
+        let (opts, family) = layout_options(json.as_deref(), width, height)?;
+        with_handle(h, |h| {
+            let unit = chapter.max(0) as usize;
+            let Handle {
+                book,
+                flow,
+                reading,
+            } = h;
+            let flow = flow.get_or_insert_with(FlowState::new);
+            // The PDF reflow kept for the laid-out chapter stays.
+            #[cfg(feature = "pdf")]
+            let kept = flow.reflow.take();
+            let got = unit_part(book, reading, flow, unit);
+            #[cfg(feature = "pdf")]
+            if kept.is_some() {
+                flow.reflow = kept;
+            }
+            let (part, book_chapter, _) = got?;
+            // Count with these options' font, then put the laid-out one back.
+            let shown = flow.fonts.family().map(str::to_string);
+            flow.fonts.set_family(family.as_deref());
+            let images = flow_images(book, book_chapter);
+            let pages = akkhor::flow::paginate_with_images(
+                &part.doc,
+                &opts,
+                &flow.fonts,
+                images.as_deref(),
+            );
+            flow.fonts.set_family(shown.as_deref());
+            Ok(pages.len() as jint)
         })
     })
 }
@@ -981,12 +1109,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_renderFlowPage(
     guard(-1, || {
         with_handle(h, |h| {
             let flow = h.flow.as_mut().ok_or("call layoutChapter first")?;
-            let images: Option<Box<dyn akkhor::flow::ImageProvider + '_>> = match &h.book {
-                #[cfg(feature = "pdf")]
-                Book::Pdf(p) => Some(Box::new(p.reflow_images())),
-                #[allow(unreachable_patterns)]
-                book => book.flow().and_then(|f| f.images(flow.chapter)),
-            };
+            let images = flow_images(&h.book, flow.chapter);
             let p = flow
                 .pages
                 .get(page as usize)
@@ -1057,7 +1180,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_hitTest(
                 .pages
                 .get(page as usize)
                 .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "page out of range"))?;
-            Ok(akkhor::flow::hit_test(&flow.doc, p, x, y).map_or(-1, pack))
+            Ok(akkhor::flow::hit_test(&flow.part.doc, p, x, y).map_or(-1, |q| flow.packed(q)))
         })
     })
 }
@@ -1072,8 +1195,11 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_wordAt(
     pos: jlong,
 ) -> jni_sys::jlongArray {
     guard(std::ptr::null_mut(), || {
-        let (s, e) = with_flow(h, |flow| Ok(akkhor::flow::word_at(&flow.doc, unpack(pos))))?;
-        unsafe { long_array(env, &[pack(s), pack(e)]) }
+        let (s, e) = with_flow(h, |flow| {
+            let (s, e) = akkhor::flow::word_at(&flow.part.doc, flow.local(pos));
+            Ok((flow.packed(s), flow.packed(e)))
+        })?;
+        unsafe { long_array(env, &[s, e]) }
     })
 }
 
@@ -1094,7 +1220,11 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_selectionRects(
                 .pages
                 .get(page as usize)
                 .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "page out of range"))?;
-            Ok(akkhor::flow::selection_rects(p, unpack(start), unpack(end)))
+            Ok(akkhor::flow::selection_rects(
+                p,
+                flow.local(start),
+                flow.local(end),
+            ))
         })?;
         let flat: Vec<jfloat> = rects
             .iter()
@@ -1126,16 +1256,17 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_textBetween(
     guard(std::ptr::null_mut(), || {
         let text = with_flow(h, |flow| {
             Ok(akkhor::flow::text_between(
-                &flow.doc,
-                unpack(start),
-                unpack(end),
+                &flow.part.doc,
+                flow.local(start),
+                flow.local(end),
             ))
         })?;
         unsafe { new_jstring(env, &text) }
     })
 }
 
-/// Searches one chapter (EPUB) or the whole text (TXT): `[start, end, ...]`.
+/// Searches one reading unit (layoutChapter's index): `[start, end, ...]`
+/// as chapter positions.
 #[cfg(feature = "flow")]
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_akkhor_Native_search(
@@ -1146,29 +1277,19 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_search(
     query: jstring,
 ) -> jni_sys::jlongArray {
     guard(std::ptr::null_mut(), || {
-        let _ = chapter; // unused in TXT-only builds
         let query = unsafe { jstr(env, query) }.ok_or("query is null")?;
-        let doc = with_handle(h, |hd| match &hd.book {
-            #[cfg(feature = "pdf")]
-            Book::Pdf(p) => {
-                let mut slot = hd.flow.as_mut().and_then(|f| f.reflow.take());
-                let doc = reflow_chapter(p, &mut slot, chapter.max(0) as usize)
-                    .map(|r| r.document.clone());
-                if let Some(f) = hd.flow.as_mut() {
-                    f.reflow = slot;
-                }
-                doc
-            }
-            #[allow(unreachable_patterns)]
-            book => book
-                .flow()
-                .ok_or("not a reflowable book")?
-                .chapter(chapter.max(0) as usize)
-                .map_err(Fail::from),
+        let part = with_handle(h, |hd| {
+            let Handle {
+                book,
+                flow,
+                reading,
+            } = hd;
+            let flow = flow.get_or_insert_with(FlowState::new);
+            unit_part(book, reading, flow, chapter.max(0) as usize).map(|(p, _, _)| p)
         })?;
-        let hits: Vec<jlong> = akkhor::flow::find_all(&doc, &query)
+        let hits: Vec<jlong> = akkhor::flow::find_all(&part.doc, &query)
             .iter()
-            .flat_map(|m| [pack(m.start), pack(m.end)])
+            .flat_map(|m| [pack(part.to_chapter(m.start)), pack(part.to_chapter(m.end))])
             .collect();
         unsafe { long_array(env, &hits) }
     })
@@ -1204,16 +1325,7 @@ fn with_reflow<T>(
             #[allow(unreachable_patterns)]
             _ => return Err("not a PDF".into()),
         };
-        let flow = hd.flow.get_or_insert_with(|| FlowState {
-            fonts: font_set(),
-            glyphs: GlyphCache::default(),
-            pages: Vec::new(),
-            width: 0,
-            height: 0,
-            chapter: 0,
-            doc: Default::default(),
-            reflow: None,
-        });
+        let flow = hd.flow.get_or_insert_with(FlowState::new);
         f(reflow_chapter(
             pdf,
             &mut flow.reflow,
@@ -1612,6 +1724,51 @@ mod tests {
         assert!(with_handle(123_456_789, |_| Ok(())).is_err());
     }
 
+    #[test]
+    fn long_text_is_laid_out_in_parts() {
+        let line = "আমার সোনার বাংলা, আমি তোমায় ভালোবাসি। The quick brown fox.\n\n";
+        let text = line.repeat(2_600_000 / line.len());
+        let book = akkhor::open_source(akkhor::Source::from_vec(text.into_bytes()), Some("a.txt"));
+        let id = into_handle(book.unwrap());
+        let (n, null) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let units = app::Java_dev_akkhor_Native_chapterCount(n, null, id);
+        assert!(units > 10, "{units}");
+        let k = units / 2;
+        let screens = unsafe {
+            Java_dev_akkhor_Native_layoutChapter(n, null, id, k, 720, 1280, std::ptr::null_mut())
+        };
+        assert!(screens > 0);
+        let counted = unsafe {
+            Java_dev_akkhor_Native_chapterScreenCount(
+                n,
+                null,
+                id,
+                k + 1,
+                720,
+                1280,
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(counted > 0);
+        with_handle(id, |h| {
+            let f = h.flow.as_ref().unwrap();
+            assert_eq!((f.unit, f.chapter), (k as usize, 0));
+            assert!(f.part.start > akkhor::flow::Position::new(0, 0));
+            // Counting another unit left this one laid out.
+            assert_eq!(f.pages.len(), screens as usize);
+            assert!(f.shows(0, f.part.start));
+            assert!(!f.shows(0, f.part.end), "a part's end is the next part's");
+            assert!(!f.shows(1, f.part.start));
+            Ok(())
+        })
+        .unwrap();
+        // A tap on the first screen comes back as a chapter position.
+        let hit = unsafe { Java_dev_akkhor_Native_hitTest(n, null, id, 0, 100.0, 150.0) };
+        let start = with_handle(id, |h| Ok(h.flow.as_ref().unwrap().part.start)).unwrap();
+        assert!(unpack(hit) >= start, "{:?} before {start:?}", unpack(hit));
+        unsafe { Java_dev_akkhor_Native_close(n, null, id) };
+    }
+
     #[cfg(feature = "pdf")]
     #[test]
     fn pdf_text_through_the_handle() {
@@ -1661,7 +1818,8 @@ mod tests {
         };
         assert!(pages >= 1, "{pages} pages");
         // Every block start maps to its page and back.
-        let blocks = with_handle(id, |h| Ok(h.flow.as_ref().unwrap().doc.blocks.len())).unwrap();
+        let blocks =
+            with_handle(id, |h| Ok(h.flow.as_ref().unwrap().part.doc.blocks.len())).unwrap();
         assert!(blocks > 10, "{blocks} blocks");
         for b in 0..blocks {
             let pos = pack(akkhor::flow::Position::new(b, 0));
@@ -1669,7 +1827,7 @@ mod tests {
             assert!(pdf >= 0);
             let back = unsafe { Java_dev_akkhor_Native_pdfToReflow(n, null, id, 0, pdf) };
             let kind =
-                with_handle(id, |h| Ok(h.flow.as_ref().unwrap().doc.blocks[b].kind)).unwrap();
+                with_handle(id, |h| Ok(h.flow.as_ref().unwrap().part.doc.blocks[b].kind)).unwrap();
             if kind != akkhor::flow::BlockKind::Image {
                 assert_eq!(back, pos, "block {b}");
             }

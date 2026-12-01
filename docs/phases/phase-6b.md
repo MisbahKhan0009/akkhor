@@ -227,6 +227,6 @@ the other (review, reading specs), not for compiling.
 - [ ] Fingerprints; `findQuote`
 - [ ] PDF export estimate, progress and cancel
 - [x] `version()`
-- [ ] Long chapters split into parts; locators, progress, search and contents follow; `chapterOfLocator`, `chapterScreenCount`
+- [x] Long chapters split into parts; locators, progress, search and contents follow; `chapterOfLocator`, `chapterScreenCount` (2.6 MB text: open plus first screen 26 ms on the VM)
 - [ ] `apiVersion` 2; the interface table above matches Native.kt
 - [ ] Native.kt, JVM test and API doc cover every new call; review; CI green

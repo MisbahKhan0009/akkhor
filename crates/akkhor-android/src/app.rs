@@ -166,15 +166,33 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_renderCover(
 
 // --- 5.2 locators and progress ------------------------------------------
 
-/// Reflowed chapters: EPUB chapters, 1 for a text file, a PDF's reflow
-/// chapters (the `chapter` of layoutChapter).
+/// Reading units, the `chapter` of layoutChapter: the book's chapters, a
+/// chapter too long to lay out quickly cut into parts (a big text file is
+/// many), a PDF's reflow chapters.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_akkhor_Native_chapterCount(
     _: *mut JNIEnv,
     _: jclass,
     h: jlong,
 ) -> jint {
-    guard(-1, || with_reading(h, |_, r| Ok(r.chapter_count() as jint)))
+    guard(-1, || with_reading(h, |_, r| Ok(r.unit_count() as jint)))
+}
+
+/// The unit (layoutChapter's `chapter`) to lay out to show a reflow
+/// place; -1 for a bad locator or a page place.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_akkhor_Native_chapterOfLocator(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    loc: jstring,
+) -> jint {
+    guard(-1, || {
+        let loc = unsafe { locator(env, loc)? };
+        with_reading(h, |b, r| {
+            r.unit_of(b, loc).map(|u| u as jint).map_err(Fail::from)
+        })
+    })
 }
 
 /// The same place inside the book (past the end becomes the end).
@@ -251,10 +269,13 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_locatorOfScreen(
                 .get(screen.max(0) as usize)
                 .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "screen out of range"))?;
             let (block, offset) = page.start().unwrap_or((0, 0));
+            let p = flow
+                .part
+                .to_chapter(akkhor::flow::Position::new(block, offset));
             Ok(Locator::Flow {
                 chapter: flow.chapter,
-                block,
-                offset,
+                block: p.block,
+                offset: p.offset,
             }
             .to_string())
         });
@@ -262,8 +283,8 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_locatorOfScreen(
     })
 }
 
-/// The screen of the laid-out chapter that shows a reflow place; -1 when
-/// the place is in another chapter (lay that one out first).
+/// The screen of the laid-out unit that shows a reflow place; -1 when the
+/// place is in another unit (chapterOfLocator says which; lay it out).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_akkhor_Native_screenOfLocator(
     env: *mut JNIEnv,
@@ -280,8 +301,11 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_screenOfLocator(
                     chapter,
                     block,
                     offset,
-                } if chapter == flow.chapter => {
-                    Ok(akkhor::reading::screen_of(&flow.pages, block, offset) as jint)
+                } if flow.shows(chapter, akkhor::flow::Position::new(block, offset)) => {
+                    let p = flow
+                        .part
+                        .clamp_local(akkhor::flow::Position::new(block, offset));
+                    Ok(akkhor::reading::screen_of(&flow.pages, p.block, p.offset) as jint)
                 }
                 _ => Ok(-1),
             }
@@ -339,16 +363,28 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_rectsOfRange(
                     Fail::new(akkhor::ErrorKind::OutOfRange, "screen out of range")
                 })?;
                 let ch = flow.chapter;
-                // The part of the range inside this chapter.
-                let from = if c0 < ch { (0, 0) } else { (b0, o0) };
-                let to = if c1 > ch { (usize::MAX, 0) } else { (b1, o1) };
                 if c0 > ch || c1 < ch {
+                    return Ok(Vec::new());
+                }
+                // The part of the range inside the laid-out unit.
+                let (start, end) = (flow.part.start, flow.part.end);
+                let from = if c0 < ch {
+                    start
+                } else {
+                    akkhor::flow::Position::new(b0, o0)
+                };
+                let to = if c1 > ch {
+                    end
+                } else {
+                    akkhor::flow::Position::new(b1, o1)
+                };
+                if from > end || to < start {
                     return Ok(Vec::new());
                 }
                 let rects = akkhor::flow::selection_rects(
                     page,
-                    akkhor::flow::Position::new(from.0, from.1),
-                    akkhor::flow::Position::new(to.0, to.1),
+                    flow.part.clamp_local(from),
+                    flow.part.clamp_local(to),
                 );
                 Ok(rects
                     .iter()

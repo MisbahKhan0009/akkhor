@@ -141,11 +141,13 @@ object Native {
 
     // --- reflowed text (EPUB, TXT, PDF reflow) -------------------------
 
-    /** Reflowed chapters: EPUB chapters, 1 for TXT, a PDF's reflow
-     *  chapters. */
+    /** Reading units, the `chapter` of the calls below: the book's
+     *  chapters, a chapter too long to lay out quickly cut into parts (a
+     *  big text file is many), a PDF's reflow chapters. Locators still
+     *  name book chapters; chapterOfLocator says which unit shows one. */
     external fun chapterCount(handle: Long): Int
 
-    /** Lays out chapter `chapter` for a screen of width × height pixels;
+    /** Lays out unit `chapter` for a screen of width × height pixels;
      *  the number of screens, < 0 on error. `options` is a JSON object,
      *  every field optional: text_size (px, 46), line_height (× text size,
      *  1.7), margin_left/right/top/bottom (px, 72/72/96/96), paragraph_gap
@@ -156,8 +158,16 @@ object Native {
                                options: String?): Int
     external fun renderFlowPage(handle: Long, page: Int, bitmap: Bitmap, theme: Int): Int
 
-    /** Positions in the laid-out chapter as Longs: (block shl 32) or byte
-     *  offset, snapped to syllables. */
+    /** Screens unit `chapter` takes with these options, leaving the
+     *  laid-out unit alone: page numbers for the whole book, counted on a
+     *  background thread. < 0 on error. */
+    external fun chapterScreenCount(handle: Long, chapter: Int, width: Int, height: Int,
+                                    options: String?): Int
+
+    /** Positions as Longs: (block shl 32) or byte offset in the book
+     *  chapter (as in a locator), snapped to syllables. hitTest, wordAt,
+     *  selectionRects and textBetween work on the laid-out unit; search
+     *  searches unit `chapter`. */
     external fun hitTest(handle: Long, page: Int, x: Float, y: Float): Long
     external fun wordAt(handle: Long, pos: Long): LongArray
     external fun selectionRects(handle: Long, page: Int, start: Long, end: Long): FloatArray
@@ -188,11 +198,15 @@ object Native {
     /** The reflowed place at `progress` (0 to 1): the scrubber. */
     external fun locatorAtProgress(handle: Long, progress: Double): String?
 
-    /** Where a screen of the laid-out chapter starts (save this). */
+    /** The unit to lay out to show a reflow place; -1 for a page place
+     *  or a bad locator. */
+    external fun chapterOfLocator(handle: Long, locator: String): Int
+
+    /** Where a screen of the laid-out unit starts (save this). */
     external fun locatorOfScreen(handle: Long, screen: Int): String?
 
-    /** The screen of the laid-out chapter showing a place; -1 when the
-     *  place is in another chapter (lay that one out first). */
+    /** The screen of the laid-out unit showing a place; -1 when another
+     *  unit shows it (chapterOfLocator says which; lay that one out). */
     external fun screenOfLocator(handle: Long, locator: String): Int
 
     // --- ranges: highlights, notes, copy, quote cards ---------------

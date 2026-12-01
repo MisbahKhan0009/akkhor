@@ -317,6 +317,7 @@ impl Building {
             kind,
             text: String::new(),
             spans: Vec::new(),
+            links: Vec::new(),
             style,
             image: None,
         });

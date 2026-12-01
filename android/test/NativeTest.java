@@ -158,6 +158,31 @@ public class NativeTest {
         check(Native.info(h) == null, "info after close");
         Native.close(h);
 
+        // A long text file: one chapter read in parts (units).
+        java.io.File longTxt = java.io.File.createTempFile("akkhor-long", ".txt");
+        StringBuilder sb = new StringBuilder();
+        while (sb.length() < 900_000) sb.append("আমার সোনার বাংলা, আমি তোমায় ভালোবাসি। The quick brown fox.\n\n");
+        java.nio.file.Files.write(longTxt.toPath(), sb.toString().getBytes("UTF-8"));
+        long lt = Native.openPath(longTxt.getPath(), null);
+        int units = Native.chapterCount(lt);
+        check(units > 5, "a long chapter in parts: " + units);
+        int mid2 = units / 2;
+        check(Native.layoutChapter(lt, mid2, 720, 900, null) > 0, "layout a middle part");
+        String partStart = Native.locatorOfScreen(lt, 0);
+        check(partStart != null && partStart.startsWith("akkhor:1/c0/") && !partStart.equals("akkhor:1/c0/b0/o0"),
+              "a part's places are chapter places: " + partStart);
+        check(Native.chapterOfLocator(lt, partStart) == mid2, "chapterOfLocator: " + Native.chapterOfLocator(lt, partStart));
+        check(Native.screenOfLocator(lt, partStart) == 0, "screenOfLocator in a part");
+        check(Native.screenOfLocator(lt, "akkhor:1/c0/b0/o0") == -1, "a place in another part");
+        check(Native.chapterOfLocator(lt, "akkhor:1/c0/b0/o0") == 0, "the first part");
+        check(Native.chapterOfLocator(lt, "akkhor:1/p0/o0") == -1, "a page place has no unit");
+        check(Native.chapterScreenCount(lt, mid2 + 1, 720, 900, null) > 0, "chapterScreenCount");
+        check(Native.locatorOfScreen(lt, 0).equals(partStart), "counting left the layout alone");
+        long[] found = Native.search(lt, mid2, "fox");
+        check(found.length > 0 && (found[0] >> 32) > 0, "search in a part gives chapter positions");
+        Native.close(lt);
+        longTxt.delete();
+
         // PDF: info, places in both views, page text; drawing needs Android.
         long pdf = Native.openPath(root + "/tests/corpus/books/pdf/bn.chrome.two.pdf", null);
         check(pdf != 0 && Native.format(pdf) == 0, "open PDF");

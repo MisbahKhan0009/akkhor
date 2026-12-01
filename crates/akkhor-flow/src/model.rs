@@ -36,6 +36,15 @@ pub struct StyleSpan {
     pub style: Style,
 }
 
+/// A link over a byte range of a block's text: `href` as the book wrote it
+/// (a path and fragment inside the book, or a URL outside it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSpan {
+    pub start: usize,
+    pub end: usize,
+    pub href: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockKind {
     Paragraph,
@@ -69,6 +78,8 @@ pub struct Block {
     /// Text with whitespace collapsed. A `'\n'` is a forced line break.
     pub text: String,
     pub spans: Vec<StyleSpan>,
+    /// Links, in text order.
+    pub links: Vec<LinkSpan>,
     pub style: BlockStyle,
     /// Source path or URL of an image block, as written in the book.
     pub image: Option<String>,
@@ -80,6 +91,7 @@ impl Block {
             kind: BlockKind::Paragraph,
             text: text.into(),
             spans: Vec::new(),
+            links: Vec::new(),
             style: BlockStyle::default(),
             image: None,
         }
@@ -91,9 +103,26 @@ pub struct Document {
     pub blocks: Vec<Block>,
     /// BCP 47 language from the source, if it declared one.
     pub lang: Option<String>,
+    /// Where each element id (`id`, or `name` on `<a>`) sits, in document
+    /// order: link targets.
+    pub anchors: Vec<(String, Position)>,
 }
 
 impl Document {
+    /// The same document with no blocks or anchors (its language kept).
+    pub fn clone_empty(&self) -> Document {
+        Document {
+            blocks: Vec::new(),
+            lang: self.lang.clone(),
+            anchors: Vec::new(),
+        }
+    }
+
+    /// Where the element with id `id` is.
+    pub fn anchor(&self, id: &str) -> Option<Position> {
+        self.anchors.iter().find(|(a, _)| a == id).map(|(_, p)| *p)
+    }
+
     /// Builds a document from HTML or XHTML (EPUB chapters, MOBI text).
     /// `<style>` blocks and `style` attributes are honoured.
     pub fn from_html(html: &str) -> Self {
@@ -195,6 +224,17 @@ struct Builder {
     span_start: usize,
     /// Text of the `<style>` element being read.
     css: Option<String>,
+    /// Links of the block being read.
+    links: Vec<LinkSpan>,
+    /// Open `<a href>` elements: stack depth, start in `text`, target.
+    open_links: Vec<(usize, usize, String)>,
+    /// Ids met in the block being read, with their offset in `text`.
+    pending_anchors: Vec<(String, usize)>,
+}
+
+/// Whether the innermost open element hides its content.
+fn c_hidden_parent(stack: &[Frame]) -> bool {
+    stack.last().is_some_and(|f| f.computed.hidden)
 }
 
 const VOID: &[&str] = &[
@@ -249,6 +289,15 @@ impl Builder {
                 .unwrap_or_default(),
             name,
         };
+        if !c_hidden_parent(&self.stack) {
+            let id = info
+                .id
+                .clone()
+                .or_else(|| (info.name == "a").then(|| get("name")).flatten());
+            if let Some(id) = id.filter(|i| !i.is_empty()) {
+                self.pending_anchors.push((id, self.text.len()));
+            }
+        }
         let mut decls = self.sheet.matching(&info, &self.infos);
         if let Some(inline) = get("style") {
             decls.extend(parse_declarations(&inline));
@@ -284,12 +333,26 @@ impl Builder {
         if (name == "img" || name == "image") && !c.hidden {
             let src = get("src").or_else(|| get("href"));
             if let Some(src) = src {
+                // An id on the picture names the picture's block.
+                let own: Vec<(String, usize)> = self
+                    .pending_anchors
+                    .iter()
+                    .filter(|(_, at)| *at == self.text.len())
+                    .cloned()
+                    .collect();
+                self.pending_anchors
+                    .retain(|(_, at)| *at != self.text.len());
                 self.flush();
+                let at = Position::new(self.doc.blocks.len(), 0);
+                self.doc
+                    .anchors
+                    .extend(own.into_iter().map(|(id, _)| (id, at)));
                 let alt = get("alt").unwrap_or_default();
                 self.doc.blocks.push(Block {
                     kind: BlockKind::Image,
                     text: alt,
                     spans: Vec::new(),
+                    links: Vec::new(),
                     style: block,
                     image: Some(src),
                 });
@@ -327,12 +390,17 @@ impl Builder {
             self.css = Some(String::new());
         }
         self.close_span();
+        let is_link = info.name == "a" && !c.hidden;
         self.stack.push(Frame {
             computed: c,
             opens_block,
         });
         self.infos.push(info);
         self.span_start = self.text.len();
+        if is_link && let Some(href) = get("href").filter(|h| !h.trim().is_empty()) {
+            self.open_links
+                .push((self.stack.len(), self.text.len(), href.trim().to_string()));
+        }
     }
 
     fn close(&mut self, name: &str) {
@@ -342,6 +410,18 @@ impl Builder {
         self.close_span();
         let mut block_closed = false;
         while self.stack.len() > at {
+            let depth = self.stack.len();
+            while let Some(&(d, start, _)) = self.open_links.last() {
+                if d < depth {
+                    break;
+                }
+                let (_, _, href) = self.open_links.pop().expect("just looked");
+                // The link ends at its last letter, not a space after it.
+                let end = self.text.trim_end_matches(' ').len();
+                if end > start {
+                    self.links.push(LinkSpan { start, end, href });
+                }
+            }
             let f = self.stack.pop().expect("non-empty");
             let info = self.infos.pop().expect("parallel to stack");
             block_closed |= f.opens_block && !f.computed.hidden;
@@ -407,37 +487,71 @@ impl Builder {
             font_scale: top.font_scale,
             ..Default::default()
         });
+        // A link still open where the block ends goes on in the next one.
+        for (_, start, href) in &mut self.open_links {
+            if self.text.len() > *start {
+                self.links.push(LinkSpan {
+                    start: *start,
+                    end: self.text.len(),
+                    href: href.clone(),
+                });
+            }
+            *start = 0;
+        }
         let text = std::mem::take(&mut self.text);
         let mut spans = std::mem::take(&mut self.spans);
+        let mut links = std::mem::take(&mut self.links);
         let trimmed_end = text.trim_end().len();
         let lead = text.len() - text.trim_start().len();
         if trimmed_end > lead {
             let text = text[lead..trimmed_end].to_string();
-            spans.retain_mut(|s| {
-                s.start = s.start.saturating_sub(lead).min(text.len());
-                s.end = s.end.saturating_sub(lead).min(text.len());
-                s.end > s.start
-            });
+            let fit = |start: &mut usize, end: &mut usize| {
+                *start = start.saturating_sub(lead).min(text.len());
+                *end = end.saturating_sub(lead).min(text.len());
+                *end > *start
+            };
+            spans.retain_mut(|s| fit(&mut s.start, &mut s.end));
+            links.retain_mut(|l| fit(&mut l.start, &mut l.end));
+            let block = self.doc.blocks.len();
+            for (id, at) in self.pending_anchors.drain(..) {
+                let offset = at.saturating_sub(lead).min(text.len());
+                self.doc.anchors.push((id, Position::new(block, offset)));
+            }
             self.doc.blocks.push(Block {
                 kind,
                 text,
                 spans,
+                links,
                 style,
                 image: None,
             });
-        } else if style.page_break_before {
-            // An empty element that only asks for a page break: carry it to
-            // the next block.
-            self.block_style = Some(BlockStyle {
-                page_break_before: true,
-                ..Default::default()
-            });
+        } else {
+            // Ids of an empty element name the start of the next block.
+            for (_, at) in &mut self.pending_anchors {
+                *at = 0;
+            }
+            if style.page_break_before {
+                // An empty element that only asks for a page break: carry
+                // it to the next block.
+                self.block_style = Some(BlockStyle {
+                    page_break_before: true,
+                    ..Default::default()
+                });
+            }
         }
         self.span_start = 0;
     }
 
     fn finish(mut self) -> Document {
         self.flush();
+        // Ids after the last text name the end.
+        let end = match self.doc.blocks.len() {
+            0 => Position::new(0, 0),
+            n => Position::new(n - 1, self.doc.blocks[n - 1].text.len()),
+        };
+        for (id, _) in self.pending_anchors.drain(..) {
+            self.doc.anchors.push((id, end));
+        }
         self.doc
     }
 }
@@ -507,6 +621,52 @@ fn collapse_ws(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn links_and_anchors() {
+        let doc = Document::from_html(
+            r##"<h1 id="top">Title</h1>
+            <p>See <a href="notes.xhtml#n1">note <b>one</b></a> and <a href="https://x.org/">the site</a> here.</p>
+            <p id="p2"><a name="old">Old</a> style <a href="#top">anchor</a></p>
+            <div id="empty"></div>
+            <p>After <span id="mid">middle</span>.</p>
+            <img id="pic" src="a.png" alt="A"/>
+            <p><a href="#p2">Over
+            two</a></p><span id="last"></span>"##,
+        );
+        let b1 = &doc.blocks[1];
+        assert_eq!(b1.text, "See note one and the site here.");
+        let l: Vec<(&str, &str)> = b1
+            .links
+            .iter()
+            .map(|l| (&b1.text[l.start..l.end], l.href.as_str()))
+            .collect();
+        assert_eq!(
+            l,
+            [
+                ("note one", "notes.xhtml#n1"),
+                ("the site", "https://x.org/")
+            ]
+        );
+        assert_eq!(doc.blocks[2].links[0].href, "#top");
+        assert_eq!(doc.anchor("top"), Some(Position::new(0, 0)));
+        assert_eq!(doc.anchor("p2"), Some(Position::new(2, 0)));
+        assert_eq!(doc.anchor("old"), Some(Position::new(2, 0)));
+        // An empty element's id names the next block's start.
+        assert_eq!(doc.anchor("empty"), Some(Position::new(3, 0)));
+        assert_eq!(doc.anchor("mid"), Some(Position::new(3, 6)));
+        assert_eq!(doc.anchor("pic"), Some(Position::new(4, 0)));
+        assert_eq!(doc.blocks[4].kind, BlockKind::Image);
+        assert_eq!(doc.blocks[5].text, "Over two");
+        assert_eq!(doc.blocks[5].links[0].end, 8, "link covers the whole text");
+        assert_eq!(doc.anchor("last"), Some(Position::new(5, 8)));
+        assert_eq!(doc.anchor("nope"), None);
+        // A space after a link stays between the words.
+        let d = Document::from_html("<p><a href='#x'>one </a>two</p>");
+        assert_eq!(d.blocks[0].text, "one two");
+        assert_eq!(d.blocks[0].links[0].end, 3);
+    }
+
     use super::*;
 
     #[test]

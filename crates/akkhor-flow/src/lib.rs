@@ -36,7 +36,7 @@ pub use image::ImageProvider;
 pub use layout::{
     LayoutOptions, Line, Page, Paginator, PlacedGlyph, PlacedImage, paginate, paginate_with_images,
 };
-pub use model::{Block, BlockKind, BlockStyle, Document, Position, Style, StyleSpan};
+pub use model::{Block, BlockKind, BlockStyle, Document, LinkSpan, Position, Style, StyleSpan};
 pub use paint::{GlyphCache, render_page};
 pub use script::Script;
 pub use search::{Match, find_all, snippet};
