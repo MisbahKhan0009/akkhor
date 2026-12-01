@@ -29,10 +29,55 @@ static FONTS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_KIND: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-fn set_error(msg: impl ToString) {
-    LAST_ERROR.with(|e| *e.borrow_mut() = Some(msg.to_string()));
+fn set_failure(f: Fail) {
+    LAST_ERROR.with(|e| *e.borrow_mut() = Some(f.msg));
+    LAST_KIND.with(|k| k.set(f.kind as u8));
+}
+
+/// Why a call failed: its kind (`lastErrorKind`) and the sentence
+/// `lastError` gives.
+#[derive(Debug)]
+pub(crate) struct Fail {
+    kind: akkhor::ErrorKind,
+    msg: String,
+}
+
+impl Fail {
+    pub(crate) fn new(kind: akkhor::ErrorKind, msg: impl Into<String>) -> Self {
+        Self {
+            kind,
+            msg: msg.into(),
+        }
+    }
+}
+
+impl From<akkhor::Error> for Fail {
+    fn from(e: akkhor::Error) -> Self {
+        Self::new(e.kind(), e.to_string())
+    }
+}
+
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Self {
+        akkhor::Error::Io(e).into()
+    }
+}
+
+/// Plain messages are the interface's own checks: a null argument, a
+/// closed handle, a value it can't read.
+impl From<String> for Fail {
+    fn from(msg: String) -> Self {
+        Self::new(akkhor::ErrorKind::InvalidArgument, msg)
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(msg: &str) -> Self {
+        msg.to_string().into()
+    }
 }
 
 struct Handle {
@@ -114,15 +159,18 @@ fn theme(code: jint) -> Theme {
 }
 
 /// Runs `f`, turning errors and panics into `fallback`.
-fn guard<T>(fallback: T, f: impl FnOnce() -> Result<T, String>) -> T {
+fn guard<T>(fallback: T, f: impl FnOnce() -> Result<T, Fail>) -> T {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            set_error(e);
+            set_failure(e);
             fallback
         }
         Err(_) => {
-            set_error("internal error (panic)");
+            set_failure(Fail::new(
+                akkhor::ErrorKind::Internal,
+                "internal error (panic)",
+            ));
             fallback
         }
     }
@@ -143,7 +191,7 @@ unsafe fn jstr(env: *mut JNIEnv, s: jstring) -> Option<String> {
 }
 
 /// Makes a Java string from UTF-16, which is valid for every character.
-unsafe fn new_jstring(env: *mut JNIEnv, s: &str) -> Result<jstring, String> {
+unsafe fn new_jstring(env: *mut JNIEnv, s: &str) -> Result<jstring, Fail> {
     let units: Vec<u16> = s.encode_utf16().collect();
     unsafe {
         let new = (**env).NewString.ok_or("JNI")?;
@@ -182,7 +230,7 @@ fn registry() -> MutexGuard<'static, BTreeMap<jlong, Shared>> {
 }
 
 /// Runs `f` on the open book `h`, holding that book's lock.
-fn with_handle<T>(h: jlong, f: impl FnOnce(&mut Handle) -> Result<T, String>) -> Result<T, String> {
+fn with_handle<T>(h: jlong, f: impl FnOnce(&mut Handle) -> Result<T, Fail>) -> Result<T, Fail> {
     let shared = registry()
         .get(&h)
         .cloned()
@@ -195,10 +243,7 @@ fn with_handle<T>(h: jlong, f: impl FnOnce(&mut Handle) -> Result<T, String>) ->
 
 /// Runs `f` on the laid-out chapter of `h`.
 #[cfg(feature = "flow")]
-fn with_flow<T>(
-    h: jlong,
-    f: impl FnOnce(&mut FlowState) -> Result<T, String>,
-) -> Result<T, String> {
+fn with_flow<T>(h: jlong, f: impl FnOnce(&mut FlowState) -> Result<T, Fail>) -> Result<T, Fail> {
     with_handle(h, |h| {
         f(h.flow.as_mut().ok_or("call layoutChapter first")?)
     })
@@ -233,7 +278,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_registerStandardFont(
     guard((), || {
         let name = unsafe { jstr(env, name) }.ok_or("name is null")?;
         let path = unsafe { jstr(env, path) }.ok_or("path is null")?;
-        let src = akkhor::Source::open(&path).map_err(|e| e.to_string())?;
+        let src = akkhor::Source::open(&path).map_err(Fail::from)?;
         akkhor::pdf::register_standard_font(&name, src.shared());
         Ok(())
     })
@@ -289,10 +334,12 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_openPath(
     env: *mut JNIEnv,
     _: jclass,
     path: jstring,
+    password: jstring,
 ) -> jlong {
     guard(0, || {
         let path = unsafe { jstr(env, path) }.ok_or("path is null")?;
-        let book = akkhor::open(&path).map_err(|e| e.to_string())?;
+        let password = unsafe { jstr(env, password) }.unwrap_or_default();
+        let book = akkhor::open_with_password(&path, &password)?;
         Ok(into_handle(book))
     })
 }
@@ -305,28 +352,36 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_openFd(
     _: jclass,
     fd: jint,
     name: jstring,
+    password: jstring,
 ) -> jlong {
     guard(0, || {
-        #[cfg(unix)]
-        {
-            use std::os::fd::BorrowedFd;
-            let name = unsafe { jstr(env, name) };
-            // SAFETY: the caller guarantees `fd` is open for this call; we
-            // duplicate it before use and never close the original.
-            let owned = unsafe { BorrowedFd::borrow_raw(fd) }
-                .try_clone_to_owned()
-                .map_err(|e| e.to_string())?;
-            let file = std::fs::File::from(owned);
-            let source = Source::from_file(&file).map_err(|e| e.to_string())?;
-            let book = akkhor::open_source(source, name.as_deref()).map_err(|e| e.to_string())?;
-            Ok(into_handle(book))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (env, fd, name);
-            Err("file descriptors are only supported on Unix".into())
-        }
+        let name = unsafe { jstr(env, name) };
+        let password = unsafe { jstr(env, password) }.unwrap_or_default();
+        let source = unsafe { source_of_fd(fd) }?;
+        let book = akkhor::open_source_with_password(source, name.as_deref(), &password)?;
+        Ok(into_handle(book))
     })
+}
+
+/// A [`Source`] over a duplicate of `fd`.
+///
+/// # Safety
+/// `fd` must be an open file descriptor for the duration of the call.
+pub(crate) unsafe fn source_of_fd(fd: jint) -> Result<Source, Fail> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::BorrowedFd;
+        // SAFETY: the caller guarantees `fd` is open for this call; we
+        // duplicate it before use and never close the original.
+        let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+        let file = std::fs::File::from(owned);
+        Ok(Source::from_file(&file)?)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        Err("file descriptors are only supported on Unix".into())
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -389,12 +444,12 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_count(
 
 /// Size of a page of a page book (PDF points, comic pixels).
 #[cfg(any(feature = "pdf", feature = "cbz"))]
-fn page_size(h: jlong, page: jint) -> Result<(f32, f32), String> {
+fn page_size(h: jlong, page: jint) -> Result<(f32, f32), Fail> {
     with_handle(h, |h| match &h.book {
         #[cfg(feature = "pdf")]
-        Book::Pdf(p) => p.page_size(page.max(0) as usize).map_err(|e| e.to_string()),
+        Book::Pdf(p) => p.page_size(page.max(0) as usize).map_err(Fail::from),
         #[cfg(feature = "cbz")]
-        Book::Cbz(c) => c.page_size(page.max(0) as usize).map_err(|e| e.to_string()),
+        Book::Cbz(c) => c.page_size(page.max(0) as usize).map_err(Fail::from),
         #[allow(unreachable_patterns)]
         _ => Err("not a page book (PDF or comic)".into()),
     })
@@ -409,17 +464,17 @@ fn draw_tile(
     tile: akkhor::Tile,
     theme: &akkhor::Theme,
     out: &mut [u8],
-) -> Result<(), String> {
+) -> Result<(), Fail> {
     match book {
         #[cfg(feature = "pdf")]
         Book::Pdf(pdf) => pdf
             .render_tile(page, scale, tile, theme, out)
-            .map_err(|e| e.to_string()),
+            .map_err(Fail::from),
         #[cfg(feature = "cbz")]
         Book::Cbz(c) => {
             let r = c
                 .render_tile(page, scale, tile, theme)
-                .map_err(|e| e.to_string())?;
+                .map_err(Fail::from)?;
             let n = r.pixels.len().min(out.len());
             out[..n].copy_from_slice(&r.pixels[..n]);
             Ok(())
@@ -495,7 +550,7 @@ mod bitmap {
 
 impl LockedBitmap {
     #[cfg(target_os = "android")]
-    unsafe fn lock(env: *mut JNIEnv, bitmap: jobject) -> Result<Self, String> {
+    unsafe fn lock(env: *mut JNIEnv, bitmap: jobject) -> Result<Self, Fail> {
         use bitmap::*;
         unsafe {
             let mut info = AndroidBitmapInfo::default();
@@ -521,13 +576,13 @@ impl LockedBitmap {
     }
 
     #[cfg(not(target_os = "android"))]
-    unsafe fn lock(_env: *mut JNIEnv, _bitmap: jobject) -> Result<Self, String> {
+    unsafe fn lock(_env: *mut JNIEnv, _bitmap: jobject) -> Result<Self, Fail> {
         Err("bitmaps are only available on Android".into())
     }
 
     /// Tightly packed RGBA rows. ARGB_8888 bitmaps are packed in practice;
     /// a padded bitmap is rejected rather than drawn wrongly.
-    fn pixels(&mut self) -> Result<&mut [u8], String> {
+    fn pixels(&mut self) -> Result<&mut [u8], Fail> {
         if self.stride != self.width * 4 {
             return Err(
                 "bitmap rows are padded; use a bitmap whose width is a multiple of 16".into(),
@@ -654,7 +709,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_renderPageTiles(
 }
 
 #[cfg(feature = "pdf")]
-fn pdf_outline(h: jlong) -> Result<Vec<akkhor::pdf::OutlineItem>, String> {
+fn pdf_outline(h: jlong) -> Result<Vec<akkhor::pdf::OutlineItem>, Fail> {
     with_handle(h, |hd| match &hd.book {
         Book::Pdf(p) => Ok(p.outline()),
         #[allow(unreachable_patterns)]
@@ -737,7 +792,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_trimMemory(
             match &hd.book {
                 #[cfg(feature = "pdf")]
                 Book::Pdf(pdf) => {
-                    let fresh = pdf.trimmed().map_err(|e| e.to_string())?;
+                    let fresh = pdf.trimmed().map_err(Fail::from)?;
                     hd.book = Book::Pdf(fresh);
                 }
                 // A comic keeps one decoded page; drop it.
@@ -810,7 +865,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_layoutChapter(
                     .flow()
                     .ok_or("not a reflowable book")?
                     .chapter(chapter.max(0) as usize)
-                    .map_err(|e| e.to_string())?,
+                    .map_err(Fail::from)?,
             };
             let opts = LayoutOptions {
                 width: width as f32,
@@ -855,7 +910,10 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_renderFlowPage(
                 #[allow(unreachable_patterns)]
                 book => book.flow().and_then(|f| f.images(flow.chapter)),
             };
-            let p = flow.pages.get(page as usize).ok_or("page out of range")?;
+            let p = flow
+                .pages
+                .get(page as usize)
+                .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "page out of range"))?;
             let mut bmp = unsafe { LockedBitmap::lock(env, bitmap) }?;
             if bmp.width != flow.width || bmp.height != flow.height {
                 return Err("bitmap size differs from the laid-out page size".into());
@@ -872,7 +930,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_renderFlowPage(
                 hgt,
                 out,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(Fail::from)?;
             Ok(0)
         })
     })
@@ -891,7 +949,7 @@ fn unpack(v: jlong) -> akkhor::flow::Position {
 }
 
 #[cfg(any(feature = "flow", feature = "pdf"))]
-unsafe fn long_array(env: *mut JNIEnv, values: &[jlong]) -> Result<jni_sys::jlongArray, String> {
+unsafe fn long_array(env: *mut JNIEnv, values: &[jlong]) -> Result<jni_sys::jlongArray, Fail> {
     unsafe {
         let new = (**env).NewLongArray.ok_or("JNI")?;
         let set = (**env).SetLongArrayRegion.ok_or("JNI")?;
@@ -918,7 +976,10 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_hitTest(
 ) -> jlong {
     guard(-1, || {
         with_flow(h, |flow| {
-            let p = flow.pages.get(page as usize).ok_or("page out of range")?;
+            let p = flow
+                .pages
+                .get(page as usize)
+                .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "page out of range"))?;
             Ok(akkhor::flow::hit_test(&flow.doc, p, x, y).map_or(-1, pack))
         })
     })
@@ -952,7 +1013,10 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_selectionRects(
 ) -> jni_sys::jfloatArray {
     guard(std::ptr::null_mut(), || {
         let rects = with_flow(h, |flow| {
-            let p = flow.pages.get(page as usize).ok_or("page out of range")?;
+            let p = flow
+                .pages
+                .get(page as usize)
+                .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "page out of range"))?;
             Ok(akkhor::flow::selection_rects(p, unpack(start), unpack(end)))
         })?;
         let flat: Vec<jfloat> = rects
@@ -1023,7 +1087,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_search(
                 .flow()
                 .ok_or("not a reflowable book")?
                 .chapter(chapter.max(0) as usize)
-                .map_err(|e| e.to_string()),
+                .map_err(Fail::from),
         })?;
         let hits: Vec<jlong> = akkhor::flow::find_all(&doc, &query)
             .iter()
@@ -1040,14 +1104,12 @@ fn reflow_chapter<'s>(
     pdf: &akkhor::pdf::PdfDocument,
     slot: &'s mut Option<(usize, akkhor::pdf::reflow::Reflow)>,
     chapter: usize,
-) -> Result<&'s akkhor::pdf::reflow::Reflow, String> {
+) -> Result<&'s akkhor::pdf::reflow::Reflow, Fail> {
     if slot.as_ref().is_none_or(|(c, _)| *c != chapter) {
-        let range = pdf
-            .reflow_chapters()
-            .get(chapter)
-            .cloned()
-            .ok_or("reflow chapter out of range")?;
-        *slot = Some((chapter, pdf.reflow(range).map_err(|e| e.to_string())?));
+        let range = pdf.reflow_chapters().get(chapter).cloned().ok_or_else(|| {
+            Fail::new(akkhor::ErrorKind::OutOfRange, "reflow chapter out of range")
+        })?;
+        *slot = Some((chapter, pdf.reflow(range).map_err(Fail::from)?));
     }
     Ok(&slot.as_ref().expect("just set").1)
 }
@@ -1057,8 +1119,8 @@ fn reflow_chapter<'s>(
 fn with_reflow<T>(
     h: jlong,
     chapter: jint,
-    f: impl FnOnce(&akkhor::pdf::reflow::Reflow) -> Result<T, String>,
-) -> Result<T, String> {
+    f: impl FnOnce(&akkhor::pdf::reflow::Reflow) -> Result<T, Fail>,
+) -> Result<T, Fail> {
     with_handle(h, |hd| {
         let pdf = match &hd.book {
             Book::Pdf(pdf) => pdf,
@@ -1117,7 +1179,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_reflowChapterOfPage(
                 .iter()
                 .position(|r| r.contains(&(page.max(0) as usize)))
                 .map(|c| c as jint)
-                .ok_or_else(|| "page out of range".to_string()),
+                .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "page out of range")),
             #[allow(unreachable_patterns)]
             _ => Err("not a PDF".into()),
         })
@@ -1216,10 +1278,10 @@ pub(crate) fn utf8_of(text: &str, utf16: usize) -> usize {
 fn with_pdf_text<T>(
     h: jlong,
     page: usize,
-    f: impl FnOnce(&akkhor::pdf::PageText) -> Result<T, String>,
-) -> Result<T, String> {
+    f: impl FnOnce(&akkhor::pdf::PageText) -> Result<T, Fail>,
+) -> Result<T, Fail> {
     let text = with_handle(h, |hd| match &hd.book {
-        Book::Pdf(p) => p.page_text_cached(page).map_err(|e| e.to_string()),
+        Book::Pdf(p) => p.page_text_cached(page).map_err(Fail::from),
         #[allow(unreachable_patterns)]
         _ => Err("not a PDF".into()),
     })?;
@@ -1392,7 +1454,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_pdfSearch(
         // Not through the page cache: a search sweep would evict the pages
         // the reader is looking at.
         let text = with_handle(h, |hd| match &hd.book {
-            Book::Pdf(p) => p.page_text(page).map_err(|e| e.to_string()),
+            Book::Pdf(p) => p.page_text(page).map_err(Fail::from),
             #[allow(unreachable_patterns)]
             _ => Err("not a PDF".into()),
         })?;
@@ -1415,6 +1477,28 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_lastError(
         None => std::ptr::null_mut(),
     }
 }
+
+/// What kind the last failure on this thread was: 0 none, 1 damaged, 2
+/// protected (DRM), 3 password needed, 4 wrong password, 5 unsupported, 6
+/// not found, 7 out of range, 8 cancelled, 9 unknown format, 10 I/O, 11
+/// invalid argument, 12 internal. Numbers never change meaning.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_akkhor_Native_lastErrorKind(_: *mut JNIEnv, _: jclass) -> jint {
+    LAST_KIND.with(|k| jint::from(k.get()))
+}
+
+/// The engine's version and the commit it was built from, for an About
+/// screen: `"0.1.0 (abc1234)"`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_akkhor_Native_version(
+    env: *mut JNIEnv,
+    _: jclass,
+) -> jstring {
+    unsafe { new_jstring(env, VERSION) }.unwrap_or(std::ptr::null_mut())
+}
+
+pub(crate) const VERSION: &str =
+    concat!(env!("CARGO_PKG_VERSION"), " (", env!("AKKHOR_COMMIT"), ")");
 
 #[cfg(test)]
 mod tests {

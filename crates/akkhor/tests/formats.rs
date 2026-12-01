@@ -116,3 +116,42 @@ fn unsupported_containers_are_named() {
     }
     let _: Option<&Book> = None;
 }
+
+/// PDFs with a user password: refused without it, refused with a wrong
+/// one, opened with the right one; owner-only passwords open as before.
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_passwords() {
+    use akkhor::ErrorKind;
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus/password");
+    for f in ["user-aes256.pdf", "user-rc4.pdf"] {
+        let path = format!("{dir}/{f}");
+        let kind = |r: akkhor::Result<akkhor::Book>| r.err().map(|e| e.kind());
+        assert_eq!(
+            kind(akkhor::open(&path)),
+            Some(ErrorKind::PasswordNeeded),
+            "{f}"
+        );
+        assert_eq!(
+            kind(akkhor::open_with_password(&path, "nope")),
+            Some(ErrorKind::WrongPassword),
+            "{f}"
+        );
+        let book = akkhor::open_with_password(&path, "user123").unwrap();
+        let akkhor::Book::Pdf(pdf) = &book else {
+            panic!()
+        };
+        assert!(pdf.page_text(0).unwrap().text.contains("Page one"), "{f}");
+        // The owner password opens AES-256 files too; for older RC4 files
+        // hayro checks only the user password (a known gap: readers are
+        // given the user password).
+        if f.contains("aes") {
+            assert!(akkhor::open_with_password(&path, "owner456").is_ok(), "{f}");
+        }
+    }
+    assert!(akkhor::open(format!("{dir}/owner-only.pdf")).is_ok());
+    let missing = akkhor::open(format!("{dir}/nothing-here.pdf"))
+        .err()
+        .unwrap();
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
+}

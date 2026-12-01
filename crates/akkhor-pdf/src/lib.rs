@@ -54,6 +54,8 @@ pub struct PdfDocument {
     render_cache: Mutex<Option<render_cache::Shared>>,
     /// The file, kept to open it afresh in [`trimmed`](Self::trimmed).
     data: Arc<akkhor_core::Bytes>,
+    /// The password it was opened with (empty for none), for the same.
+    password: String,
     pdf: Pdf,
     interpreter: InterpreterSettings,
     /// Glyph-to-letter tables per embedded font (see [`recover`]).
@@ -264,18 +266,35 @@ pub struct PdfMatch {
 impl PdfDocument {
     /// Opens a PDF from a memory-mapped source.
     pub fn open(source: &Source) -> Result<Self> {
-        source.advise_random();
-        Self::from_bytes(source.shared())
+        Self::open_with_password(source, "")
     }
 
-    fn from_bytes(data: Arc<akkhor_core::Bytes>) -> Result<Self> {
-        let pdf = contain(|| Pdf::new(data.clone()))?.map_err(|e| match e {
-            LoadPdfError::Decryption(_) => Error::Protected,
-            LoadPdfError::Invalid => Error::malformed("unreadable PDF structure"),
-        })?;
+    /// Opens a PDF that may have a user password. With none (empty), a
+    /// PDF that needs one fails with [`Error::PasswordNeeded`]; with a
+    /// wrong one, [`Error::WrongPassword`]. Owner-only passwords never
+    /// need one. Encryption the PDF standard doesn't define (an eBook
+    /// store's DRM handler) is [`Error::Protected`].
+    pub fn open_with_password(source: &Source, password: &str) -> Result<Self> {
+        source.advise_random();
+        Self::from_bytes(source.shared(), password)
+    }
+
+    fn from_bytes(data: Arc<akkhor_core::Bytes>, password: &str) -> Result<Self> {
+        use hayro_syntax::DecryptionError as D;
+        let pdf =
+            contain(|| Pdf::new_with_password(data.clone(), password))?.map_err(|e| match e {
+                LoadPdfError::Decryption(D::PasswordProtected) if password.is_empty() => {
+                    Error::PasswordNeeded
+                }
+                LoadPdfError::Decryption(D::PasswordProtected) => Error::WrongPassword,
+                LoadPdfError::Decryption(D::UnsupportedAlgorithm) => Error::Protected,
+                LoadPdfError::Decryption(_) => Error::malformed("damaged encryption"),
+                LoadPdfError::Invalid => Error::malformed("unreadable PDF structure"),
+            })?;
         Ok(Self {
             render_cache: Mutex::new(None),
             data,
+            password: password.to_string(),
             pdf,
             interpreter: interpreter_settings(),
             recoveries: Mutex::new(HashMap::new()),
@@ -290,7 +309,7 @@ impl PdfDocument {
     /// low-memory moments (Android's `onTrimMemory`); opening costs well
     /// under a millisecond. The text recovery tables are carried over.
     pub fn trimmed(&self) -> Result<Self> {
-        let fresh = Self::from_bytes(self.data.clone())?;
+        let fresh = Self::from_bytes(self.data.clone(), &self.password)?;
         let tables = self
             .recoveries
             .lock()

@@ -11,11 +11,11 @@ use akkhor::search::BookSearch;
 use akkhor::{Book, Locator, Reading, Rgba, Theme};
 use jni_sys::{JNIEnv, jclass, jdouble, jfloat, jint, jlong, jobject, jstring};
 
-use super::{Handle, LockedBitmap, guard, jstr, new_jstring, with_handle};
+use super::{Fail, Handle, LockedBitmap, guard, jstr, new_jstring, with_handle};
 
 /// The interface version. It goes up when a call changes meaning or
 /// signature; new calls alone do not change it.
-pub const API_VERSION: jint = 1;
+pub const API_VERSION: jint = 2;
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_akkhor_Native_apiVersion(_: *mut JNIEnv, _: jclass) -> jint {
@@ -42,7 +42,9 @@ pub extern "system" fn Java_dev_akkhor_Native_setThemeColors(
 ) -> jint {
     guard(-1, || {
         if !CUSTOM_THEMES.contains(&code) {
-            return Err(format!("theme code must be 16 to 63, not {code}"));
+            return Err(Fail::from(format!(
+                "theme code must be 16 to 63, not {code}"
+            )));
         }
         let rgb = |c: jint| {
             let c = c as u32;
@@ -73,8 +75,8 @@ pub fn custom_theme(code: jint) -> Option<Theme> {
 /// Runs `f` with the book and its reading state (made on first use).
 fn with_reading<T>(
     h: jlong,
-    f: impl FnOnce(&Book, &mut Reading) -> Result<T, String>,
-) -> Result<T, String> {
+    f: impl FnOnce(&Book, &mut Reading) -> Result<T, Fail>,
+) -> Result<T, Fail> {
     with_handle(h, |hd: &mut Handle| {
         let Handle { book, reading, .. } = hd;
         let reading = reading.get_or_insert_with(|| Reading::new(book));
@@ -82,16 +84,16 @@ fn with_reading<T>(
     })
 }
 
-unsafe fn locator(env: *mut JNIEnv, s: jstring) -> Result<Locator, String> {
+unsafe fn locator(env: *mut JNIEnv, s: jstring) -> Result<Locator, Fail> {
     let s = unsafe { jstr(env, s) }.ok_or("locator is null")?;
-    Locator::parse(&s).ok_or_else(|| format!("not a locator: {s}"))
+    Locator::parse(&s).ok_or_else(|| Fail::from(format!("not a locator: {s}")))
 }
 
-unsafe fn string_or_null(env: *mut JNIEnv, r: Result<String, String>) -> Result<jstring, String> {
+unsafe fn string_or_null(env: *mut JNIEnv, r: Result<String, Fail>) -> Result<jstring, Fail> {
     unsafe { new_jstring(env, &r?) }
 }
 
-unsafe fn float_array(env: *mut JNIEnv, values: &[jfloat]) -> Result<jni_sys::jfloatArray, String> {
+unsafe fn float_array(env: *mut JNIEnv, values: &[jfloat]) -> Result<jni_sys::jfloatArray, Fail> {
     unsafe {
         let new = (**env).NewFloatArray.ok_or("JNI")?;
         let set = (**env).SetFloatArrayRegion.ok_or("JNI")?;
@@ -182,7 +184,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_clampLocator(
 ) -> jstring {
     guard(std::ptr::null_mut(), || unsafe {
         let loc = locator(env, loc)?;
-        let r = with_reading(h, |b, r| r.clamp(b, loc).map_err(|e| e.to_string()));
+        let r = with_reading(h, |b, r| r.clamp(b, loc).map_err(Fail::from));
         string_or_null(env, r.map(|l| l.to_string()))
     })
 }
@@ -197,7 +199,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_convertLocator(
 ) -> jstring {
     guard(std::ptr::null_mut(), || unsafe {
         let loc = locator(env, loc)?;
-        let r = with_reading(h, |b, r| r.convert(b, loc).map_err(|e| e.to_string()));
+        let r = with_reading(h, |b, r| r.convert(b, loc).map_err(Fail::from));
         string_or_null(env, r.map(|l| l.to_string()))
     })
 }
@@ -212,7 +214,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_progressOf(
 ) -> jdouble {
     guard(-1.0, || {
         let loc = unsafe { locator(env, loc)? };
-        with_reading(h, |b, r| r.progress(b, loc).map_err(|e| e.to_string()))
+        with_reading(h, |b, r| r.progress(b, loc).map_err(Fail::from))
     })
 }
 
@@ -225,9 +227,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_locatorAtProgress(
     progress: jdouble,
 ) -> jstring {
     guard(std::ptr::null_mut(), || unsafe {
-        let r = with_reading(h, |b, r| {
-            r.at_progress(b, progress).map_err(|e| e.to_string())
-        });
+        let r = with_reading(h, |b, r| r.at_progress(b, progress).map_err(Fail::from));
         string_or_null(env, r.map(|l| l.to_string()))
     })
 }
@@ -246,7 +246,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_locatorOfScreen(
             let page = flow
                 .pages
                 .get(screen.max(0) as usize)
-                .ok_or("screen out of range")?;
+                .ok_or_else(|| Fail::new(akkhor::ErrorKind::OutOfRange, "screen out of range"))?;
             let (block, offset) = page.start().unwrap_or((0, 0));
             Ok(Locator::Flow {
                 chapter: flow.chapter,
@@ -299,9 +299,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_textOfRange(
 ) -> jstring {
     guard(std::ptr::null_mut(), || unsafe {
         let (a, b) = (locator(env, start)?, locator(env, end)?);
-        let r = with_reading(h, |book, r| {
-            r.text_between(book, a, b).map_err(|e| e.to_string())
-        });
+        let r = with_reading(h, |book, r| r.text_between(book, a, b).map_err(Fail::from));
         string_or_null(env, r)
     })
 }
@@ -334,10 +332,9 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_rectsOfRange(
                 },
             ) => {
                 let flow = hd.flow.as_ref().ok_or("call layoutChapter first")?;
-                let page = flow
-                    .pages
-                    .get(screen.max(0) as usize)
-                    .ok_or("screen out of range")?;
+                let page = flow.pages.get(screen.max(0) as usize).ok_or_else(|| {
+                    Fail::new(akkhor::ErrorKind::OutOfRange, "screen out of range")
+                })?;
                 let ch = flow.chapter;
                 // The part of the range inside this chapter.
                 let from = if c0 < ch { (0, 0) } else { (b0, o0) };
@@ -370,7 +367,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_rectsOfRange(
                 if p1 < page {
                     return Ok(Vec::new());
                 }
-                let t = pdf.page_text_cached(page).map_err(|e| e.to_string())?;
+                let t = pdf.page_text_cached(page).map_err(Fail::from)?;
                 let end = if p1 > page {
                     t.text.len()
                 } else {
@@ -411,7 +408,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_sentences(
         let r = with_reading(h, |b, r| {
             r.sentences(b, from, count.clamp(1, 1000) as usize)
                 .map(|s| akkhor::json::array(s.iter().map(|x| x.to_json())))
-                .map_err(|e| e.to_string())
+                .map_err(Fail::from)
         });
         string_or_null(env, r)
     })
@@ -554,12 +551,12 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_pdfWritePages(
             let Book::Pdf(pdf) = &hd.book else {
                 return Err("not a PDF".into());
             };
-            pdf.write_pages(&chosen).map_err(|e| e.to_string())
+            pdf.write_pages(&chosen).map_err(Fail::from)
         })?;
         // Written beside, then moved in: a failed write leaves no half file.
         let part = format!("{path}.part");
-        std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+        std::fs::write(&part, &bytes).map_err(Fail::from)?;
+        std::fs::rename(&part, &path).map_err(Fail::from)?;
         Ok(bytes.len() as jlong)
     })
 }

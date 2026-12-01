@@ -145,7 +145,7 @@ even with Adobe DRM), a Kindle file's EXTH, a PDF's info dictionary
 
 `lastErrorKind()` → 0 none, 1 damaged, 2 protected (DRM), 3 password
 needed, 4 wrong password, 5 unsupported, 6 not found, 7 out of range, 8
-cancelled, 9 unknown format, 10 I/O. `Error` in `akkhor-core` gains
+cancelled, 9 unknown format, 10 I/O, 11 invalid argument, 12 internal. `Error` in `akkhor-core` gains
 `PasswordNeeded`, `WrongPassword` and `Cancelled`; every call that sets
 `lastError` sets the kind. PDFs with a user password open with
 `openPath(path, password)` (hayro-syntax supports it); owner-only
@@ -223,10 +223,10 @@ the other (review, reading specs), not for compiling.
 - [ ] Paragraphs on a screen for TalkBack
 - [ ] One outline call for every format, with locators and progress
 - [ ] `peek` for protected, unsupported and damaged files
-- [ ] Error codes; PDF passwords
+- [x] Error codes; PDF passwords (owner passwords of RC4 PDFs not accepted: hayro checks only the user password there)
 - [ ] Fingerprints; `findQuote`
 - [ ] PDF export estimate, progress and cancel
-- [ ] `version()`
+- [x] `version()`
 - [ ] Long chapters split into parts; locators, progress, search and contents follow; `chapterOfLocator`, `chapterScreenCount`
 - [ ] `apiVersion` 2; the interface table above matches Native.kt
 - [ ] Native.kt, JVM test and API doc cover every new call; review; CI green

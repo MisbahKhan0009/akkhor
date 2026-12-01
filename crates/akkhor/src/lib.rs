@@ -11,7 +11,9 @@
 //! Formats are Cargo features (`pdf`, `epub`, `txt`, `mobi`, `fb2`, `cbz`).
 //! Opening a format that was switched off returns [`Error::FormatDisabled`].
 
-pub use akkhor_core::{Error, Format, LruCache, Result, Rgba, Source, Theme, Tile, sniff};
+pub use akkhor_core::{
+    Error, ErrorKind, Format, LruCache, Result, Rgba, Source, Theme, Tile, sniff,
+};
 
 #[cfg(feature = "flow")]
 pub use akkhor_flow as flow;
@@ -122,20 +124,38 @@ fn unsupported(b: &[u8]) -> Option<&'static str> {
 
 /// Opens a book from a file path. The file is memory-mapped, not read.
 pub fn open(path: impl AsRef<Path>) -> Result<Book> {
+    open_with_password(path, "")
+}
+
+/// Opens a book that may need a password (a PDF with a user password;
+/// other formats ignore it). Empty means none.
+pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> Result<Book> {
     let path = path.as_ref();
     let source = Source::open(path)?;
-    open_source(source, path.file_name().and_then(|n| n.to_str()))
+    open_source_with_password(source, path.file_name().and_then(|n| n.to_str()), password)
 }
 
 /// Opens a book from a [`Source`]. `name` helps tell zip-based formats apart.
 pub fn open_source(source: Source, name: Option<&str>) -> Result<Book> {
+    open_source_with_password(source, name, "")
+}
+
+/// [`open_source`] with a password, as [`open_with_password`].
+pub fn open_source_with_password(
+    source: Source,
+    name: Option<&str>,
+    password: &str,
+) -> Result<Book> {
+    let _ = password;
     if let Some(what) = unsupported(source.bytes()) {
         return Err(Error::Unsupported(what));
     }
     let format = sniff(source.bytes(), name).ok_or(Error::UnknownFormat)?;
     match format {
         #[cfg(feature = "pdf")]
-        Format::Pdf => Ok(Book::Pdf(akkhor_pdf::PdfDocument::open(&source)?)),
+        Format::Pdf => Ok(Book::Pdf(akkhor_pdf::PdfDocument::open_with_password(
+            &source, password,
+        )?)),
         #[cfg(feature = "epub")]
         Format::Epub => Ok(Book::Epub(akkhor_epub::EpubBook::open(source)?)),
         #[cfg(feature = "txt")]

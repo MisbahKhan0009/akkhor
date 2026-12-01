@@ -7,8 +7,9 @@ CI checks every declaration in `Native.kt` against the library
 (`scripts/check_native.py`) and calls each one from a JVM
 (`android/test/NativeTest.java`).
 
-Interface version: **1** (`Native.apiVersion()`). It changes only when a
-call changes meaning or signature; new calls do not change it. An app should
+Interface version: **2** (`Native.apiVersion()`; Phase 6b reshaped a few
+calls before any app used them). It changes only when a call changes
+meaning or signature; new calls do not change it. An app should
 refuse to run with an engine whose version differs from `Native.API_VERSION`.
 
 ## Rules for every call
@@ -17,10 +18,31 @@ refuse to run with an engine whose version differs from `Native.API_VERSION`.
   run one at a time; calls on different books run in parallel. A long PDF
   render on a book delays a hit test on the same book: `cancelRendering`
   stops a batch of tiles before its next tile.
-- **Errors:** calls return `null`, `-1` or `0` as their documentation says,
-  and `lastError()` (per thread) says why. A damaged or hostile file never
-  crashes the app: panics are caught at the boundary.
-- **Handles:** `openPath` or `openFd` give a `Long` handle; `close` frees it.
+- **Errors:** calls return `null`, `-1` or `0` as their documentation says;
+  `lastErrorKind()` (per thread) says what kind of failure it was and
+  `lastError()` says it in words. A damaged or hostile file never crashes
+  the app: panics are caught at the boundary.
+
+  | Kind | Meaning | Screen |
+  |---|---|---|
+  | 1 | damaged | X02 |
+  | 2 | protected (DRM), never opened | X01 |
+  | 3 | password needed | X10 |
+  | 4 | wrong password | X10, shake |
+  | 5 | unsupported (KFX, Topaz, CBR, CB7, a switched-off format) | X03 |
+  | 6 | not found | X04 |
+  | 7 | out of range | |
+  | 8 | cancelled | |
+  | 9 | unknown format | X03 |
+  | 10 | I/O (permission, storage) | X05 |
+  | 11 | invalid argument (null, closed handle, bad locator) | a bug in the app |
+  | 12 | internal (a caught engine bug) | X02 |
+
+- **Handles:** `openPath(path, password)` or `openFd(fd, name, password)`
+  give a `Long` handle; `close` frees it. `password` is null except for a
+  PDF with a user password (kind 3 asks for it, kind 4 says it was wrong;
+  owner-only passwords open without one). For RC4-encrypted (older) PDFs
+  only the user password works, not the owner password.
   Handles are never reused, so a call with a closed handle is a plain error.
   `close` while another thread is in a call on that book lets the call
   finish first. Closing a book drops its searches.
@@ -34,6 +56,7 @@ refuse to run with an engine whose version differs from `Native.API_VERSION`.
 
 ```kotlin
 check(Native.apiVersion() == Native.API_VERSION)
+val engine = Native.version()          // "0.1.0 (abc1234)", for About
 // Tables built from the fonts below (tens of ms each) are kept here and
 // read back in a few ms on later starts. Old ones are removed.
 Native.setCacheDir(context.cacheDir.resolve("akkhor").path)

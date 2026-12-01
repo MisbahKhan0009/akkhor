@@ -6,8 +6,9 @@
 // Threads: any call may come from any thread. Calls on one open book run
 // one at a time (a long render delays a hit test on the same book; stop it
 // with cancelRendering); calls on different books run in parallel.
-// Errors: calls return null, -1 or 0 as documented, and lastError() says
-// why. A bad file never crashes the app.
+// Errors: calls return null, -1 or 0 as documented; lastErrorKind() says
+// what kind of failure it was and lastError() says it in words. A bad file
+// never crashes the app.
 
 package dev.akkhor
 
@@ -17,15 +18,24 @@ object Native {
     init { System.loadLibrary("akkhor") }
 
     /** The interface version this file was written for. */
-    const val API_VERSION = 1
+    const val API_VERSION = 2
 
     // --- engine --------------------------------------------------------
 
     /** The engine's interface version; refuse an engine that differs. */
     external fun apiVersion(): Int
 
-    /** Why the last call on this thread failed. */
+    /** Why the last call on this thread failed, in words. */
     external fun lastError(): String?
+
+    /** What kind of failure the last one on this thread was: 0 none,
+     *  1 damaged, 2 protected (DRM), 3 password needed, 4 wrong password,
+     *  5 unsupported, 6 not found, 7 out of range, 8 cancelled, 9 unknown
+     *  format, 10 I/O, 11 invalid argument, 12 internal. */
+    external fun lastErrorKind(): Int
+
+    /** The engine's version and commit, for About: "0.1.0 (abc1234)". */
+    external fun version(): String?
 
     /** The app's cache folder (`context.cacheDir`). Tables the engine
      *  builds from registered fonts are kept there. Call once, before
@@ -48,12 +58,14 @@ object Native {
 
     // --- books ---------------------------------------------------------
 
-    /** Opens a file; a handle, 0 on failure. */
-    external fun openPath(path: String): Long
+    /** Opens a file; a handle, 0 on failure. `password` opens a PDF with
+     *  a user password (null for none; lastErrorKind 3 asks for one, 4 says
+     *  it was wrong). Owner-only passwords never need one. */
+    external fun openPath(path: String, password: String?): Long
 
-    /** Opens a file descriptor (ContentResolver.openFileDescriptor). The
-     *  descriptor is duplicated: the caller may close its own. */
-    external fun openFd(fd: Int, name: String?): Long
+    /** Opens a file descriptor (ContentResolver.openFileDescriptor), as
+     *  openPath. The descriptor is duplicated: the caller may close its own. */
+    external fun openFd(fd: Int, name: String?, password: String?): Long
 
     /** Closes a book; harmless twice. A call still running ends first. */
     external fun close(handle: Long)

@@ -30,13 +30,24 @@ public class NativeTest {
 
     public static void main(String[] args) throws Exception {
         String root = args.length > 0 ? args[0] : ".";
-        check(Native.apiVersion() == 1, "apiVersion");
+        check(Native.apiVersion() == Native.API_VERSION, "apiVersion");
+        check(String.valueOf(Native.version()).matches("\\d+\\.\\d+\\.\\d+ \\(\\w+\\)"), "version: " + Native.version());
 
         // Errors are values, never crashes.
         check(Native.format(999_999) == -1, "format of a bad handle");
         check(Native.lastError() != null, "lastError after a failure");
         Native.close(999_999);
-        check(Native.openPath(root + "/no/such/file.epub") == 0, "opening a missing file");
+        check(Native.openPath(root + "/no/such/file.epub", null) == 0, "opening a missing file");
+        check(Native.lastErrorKind() == 6, "kind: not found, " + Native.lastErrorKind());
+        check(Native.format(999_999) == -1 && Native.lastErrorKind() == 11, "kind: invalid argument");
+
+        // PDFs with a user password.
+        String secret = root + "/tests/corpus/password/user-aes256.pdf";
+        check(Native.openPath(secret, null) == 0 && Native.lastErrorKind() == 3, "kind: password needed");
+        check(Native.openPath(secret, "nope") == 0 && Native.lastErrorKind() == 4, "kind: wrong password");
+        long opened = Native.openPath(secret, "user123");
+        check(opened != 0 && Native.count(opened) == 3, "opened with its password");
+        Native.close(opened);
         check(Native.info(999_999) == null, "info of a bad handle");
         check(Native.clampLocator(999_999, "not a locator") == null, "a bad locator");
 
@@ -58,7 +69,7 @@ public class NativeTest {
         check(Native.setThemeColors(5, 0, 0) == -1, "built-in theme codes are not the app's");
 
         // EPUB: info, chapters, layout, locators, ranges, sentences, search.
-        long h = Native.openPath(root + "/tests/fixtures/indic-sample.epub");
+        long h = Native.openPath(root + "/tests/fixtures/indic-sample.epub", null);
         check(h != 0, "open EPUB");
         check(Native.format(h) == 1, "EPUB format");
         String info = Native.info(h);
@@ -117,7 +128,7 @@ public class NativeTest {
 
         // Closing a book while other threads search it: no deadlock, and
         // their calls end in plain errors.
-        long other = Native.openPath(root + "/tests/fixtures/indic-sample.epub");
+        long other = Native.openPath(root + "/tests/fixtures/indic-sample.epub", null);
         Thread[] searchers = new Thread[4];
         for (int i = 0; i < searchers.length; i++) {
             searchers[i] = new Thread(() -> {
@@ -142,7 +153,7 @@ public class NativeTest {
         Native.close(h);
 
         // PDF: info, places in both views, page text; drawing needs Android.
-        long pdf = Native.openPath(root + "/tests/corpus/books/pdf/bn.chrome.two.pdf");
+        long pdf = Native.openPath(root + "/tests/corpus/books/pdf/bn.chrome.two.pdf", null);
         check(pdf != 0 && Native.format(pdf) == 0, "open PDF");
         String pinfo = Native.info(pdf);
         check(pinfo != null && pinfo.contains("\"format\":\"pdf\"") && field(pinfo, "text_quality") >= 0.98,
@@ -156,17 +167,18 @@ public class NativeTest {
         // Two pages, last first, as a new PDF that reads the same.
         String out = System.getProperty("java.io.tmpdir") + "/akkhor-copy.pdf";
         check(Native.pdfWritePages(pdf, new int[] {1, 0}, out) > 1000, "pdfWritePages");
-        long copy = Native.openPath(out);
+        long copy = Native.openPath(out, null);
         check(copy != 0 && Native.format(copy) == 0, "open the copy");
         check(Native.pdfPageText(pdf, 1).equals(Native.pdfPageText(copy, 0)), "the copy's text");
         Native.close(copy);
         check(Native.pdfWritePages(pdf, new int[] {7}, out) == -1, "a page out of range");
         check(Native.pdfWritePages(pdf, new int[] {-1}, out) == -1, "a negative page");
         Native.close(pdf);
-        long locked = Native.openPath(root + "/tests/corpus/write/encrypted.pdf");
+        long locked = Native.openPath(root + "/tests/corpus/write/encrypted.pdf", null);
         check(locked != 0, "an encrypted PDF with an empty password opens");
         check(Native.pdfWritePages(locked, new int[] {0}, out) == -1, "but is not copied");
         check(String.valueOf(Native.lastError()).contains("protected"), "lastError: " + Native.lastError());
+        check(Native.lastErrorKind() == 2, "kind: protected");
         Native.close(locked);
 
         // Read aloud: a word inside a sentence as a place.
@@ -181,7 +193,7 @@ public class NativeTest {
             {"tests/corpus/formats/rich.bn.fb2", "4", "\"series\":\"অক্ষর সিরিজ\""},
         };
         for (String[] b : books) {
-            long k = Native.openPath(root + "/" + b[0]);
+            long k = Native.openPath(root + "/" + b[0], null);
             check(k != 0 && Native.format(k) == Integer.parseInt(b[1]), "open " + b[0]);
             String kinfo = Native.info(k);
             check(kinfo != null && kinfo.contains(b[2]) && kinfo.contains("\"has_cover\":true"), b[0] + ": " + kinfo);
@@ -195,7 +207,7 @@ public class NativeTest {
             Native.searchCancel(ks);
             Native.close(k);
         }
-        long comic = Native.openPath(root + "/tests/corpus/formats/manga.cbz");
+        long comic = Native.openPath(root + "/tests/corpus/formats/manga.cbz", null);
         check(comic != 0 && Native.format(comic) == 5, "open comic");
         String cinfo = Native.info(comic);
         check(cinfo != null && cinfo.contains("\"direction\":\"rtl\"") && cinfo.contains("\"length\":3"), "comic info: " + cinfo);
@@ -207,8 +219,9 @@ public class NativeTest {
         // A RAR comic is named, not opened.
         java.nio.file.Path rar = java.nio.file.Files.createTempFile("akkhor", ".cbz");
         java.nio.file.Files.write(rar, "Rar!\u001a\u0007\u0000 not a zip".getBytes("ISO-8859-1"));
-        check(Native.openPath(rar.toString()) == 0, "a RAR comic does not open");
+        check(Native.openPath(rar.toString(), null) == 0, "a RAR comic does not open");
         check(String.valueOf(Native.lastError()).contains("CBR"), "lastError names it: " + Native.lastError());
+        check(Native.lastErrorKind() == 5, "kind: unsupported");
         java.nio.file.Files.delete(rar);
 
         // Strings: UTF-8 bytes against UTF-16 units.

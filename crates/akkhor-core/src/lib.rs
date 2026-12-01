@@ -19,7 +19,7 @@ mod theme;
 pub mod zip;
 
 pub use cache::LruCache;
-pub use error::{Error, Result};
+pub use error::{Error, ErrorKind, Result};
 pub use format::{Format, sniff};
 pub use source::{Bytes, Source};
 pub use theme::{Rgba, Theme};
