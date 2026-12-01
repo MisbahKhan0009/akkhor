@@ -220,7 +220,7 @@ Detailed design: [phases/phase-6.md](phases/phase-6.md). The engine is finished 
 
 **Results:** every word in order from all 15 Calibre-made Kindle and FB2 test books (MuPDF: none from AZW3, half the Bangla words elsewhere); the three formats cost 306 KB on arm64 (budget 0.5 MB); redrawing a reflowed screen 2.1 to 2.7 times faster; reference-font tables read from disk in under 1 ms; 5 crash bugs found by fuzzing and review, all fixed. Review: [reviews/phase-6.md](reviews/phase-6.md).
 
-### Phase 6b: What the app's screens need from the engine ⬜
+### Phase 6b: What the app's screens need from the engine 🔄
 
 Detailed design: [phases/phase-6b.md](phases/phase-6b.md). Read from the finished screen spec (79 boards), board by board: layout options (justify off by default, margins, line height, font family), links drawn and followed (footnote pop-ups), pictures on a screen for figure zoom, paragraphs for TalkBack, one outline call for every format, `peek` for protected and unsupported files, error codes and PDF passwords, file fingerprints, finding a stored quote again, PDF export with progress and cancel, the engine version, and long chapters split into parts (from the Phase 6 review: a single-chapter book is laid out whole before its first screen). After this, the reader app starts.
 
