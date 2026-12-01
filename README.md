@@ -8,7 +8,7 @@ whole: ক্ষ, ন্ত্র, র্ম, क्ष, त्र, श्र, �
 Rust, memory-maps books instead of reading them, and lets you switch each
 format on or off at build time.
 
-> Status: every format in (Phases 0 to 6 done). Next, Phase 6b: what the reader app's screens need from the engine; then the Android app, in its own repository. See [the plan](docs/PLAN.md) for results and the roadmap. The Android interface is versioned (`apiVersion` 1); the Rust API may still change.
+> Status: every format in, and everything the reader app's screens need (Phases 0 to 6b done). The Android app, Akkhor Reader, is being built in [its own repository](https://github.com/MisbahKhan0009/akkhor-reader). See [the plan](docs/PLAN.md) for results and the roadmap. The Android interface is versioned (`apiVersion` 2, changes from now on are additions); the Rust API may still change.
 
 ## Why
 

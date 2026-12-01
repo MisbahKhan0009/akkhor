@@ -6,7 +6,7 @@ This is the full plan for the engine. The reader app is a separate project
 that starts once the engine is ready. Every phase below is planned here
 before any code for it is written, and this file is updated as phases finish.
 
-Last updated: 2026-11-27 (Phases 6 and 6b planned)
+Last updated: 2026-12-02 (Phase 6b done; the app has started)
 
 ---
 
@@ -220,9 +220,20 @@ Detailed design: [phases/phase-6.md](phases/phase-6.md). The engine is finished 
 
 **Results:** every word in order from all 15 Calibre-made Kindle and FB2 test books (MuPDF: none from AZW3, half the Bangla words elsewhere); the three formats cost 306 KB on arm64 (budget 0.5 MB); redrawing a reflowed screen 2.1 to 2.7 times faster; reference-font tables read from disk in under 1 ms; 5 crash bugs found by fuzzing and review, all fixed. Review: [reviews/phase-6.md](reviews/phase-6.md).
 
-### Phase 6b: What the app's screens need from the engine 🔄
+### Phase 6b: What the app's screens need from the engine ✅
 
 Detailed design: [phases/phase-6b.md](phases/phase-6b.md). Read from the finished screen spec (79 boards), board by board: layout options (justify off by default, margins, line height, font family), links drawn and followed (footnote pop-ups), pictures on a screen for figure zoom, paragraphs for TalkBack, one outline call for every format, `peek` for protected and unsupported files, error codes and PDF passwords, file fingerprints, finding a stored quote again, PDF export with progress and cancel, the engine version, and long chapters split into parts (from the Phase 6 review: a single-chapter book is laid out whole before its first screen). After this, the reader app starts.
+
+**Results.** Interface version 2, 74 calls ([API doc](api/android.md)). A
+2.6 MB one-chapter book (TXT, AZW3, MOBI, FB2) shows its first screen in
+23 to 47 ms on the VM, down from 410 to 440 ms
+([CSV](case-study/data/long_chapter_6b_vm.csv)). Links and footnotes
+work in every format, MOBI 7 `filepos` and AZW3 `kindle:pos` included,
+and Kindle contents now land on their exact places. Two independent
+reviews ([review](reviews/phase-6b.md)): two red findings (a hostile
+EPUB could abort the app through the part count; the last picture of a
+split chapter was lost) and twelve orange ones, all fixed or documented.
+The phone run for 6b is still to come.
 
 ### Phase 7: More scripts ⬜
 
