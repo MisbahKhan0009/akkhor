@@ -100,6 +100,34 @@ there is no cover (draw a placeholder). Info and cover take under 50 ms a
 book once the engine is warm; the first PDF of a session also reads the
 reference fonts once (a few hundred ms).
 
+## Layout options
+
+`options` is a JSON object; every field is optional and unknown fields are
+ignored, so later versions can add some without changing the call.
+
+| Field | Meaning | Default |
+|---|---|---|
+| `text_size` | body text, px | 46 |
+| `line_height` | multiple of the text size | 1.7 |
+| `margin_left`, `margin_right`, `margin_top`, `margin_bottom` | px | 72, 72, 96, 96 |
+| `paragraph_gap` | em | 0.6 |
+| `indent` | first-line indent of paragraphs, em | the book's |
+| `justify` | both edges straight | false |
+| `hyphenate` | English words at line ends (other scripts never) | true |
+| `font` | a family registered with `registerFontFamily` | the `registerFont` fonts |
+
+```kotlin
+Native.registerFontFamily("Literata", "Latn", literataPath)
+Native.registerFontFamily("Hind Siliguri", "Beng", hindPath)
+val screens = Native.layoutChapter(book, chapter, w, h,
+    """{"text_size": 52, "line_height": 1.6, "justify": false, "font": "Literata"}""")
+```
+
+A family covers only the scripts registered for it; the others use the
+`registerFont` fonts. Changing any option keeps the place (locators don't
+depend on layout): save `locatorOfScreen`, lay out again, then
+`screenOfLocator`.
+
 ## Reading and saving the place
 
 Two views:
@@ -107,8 +135,9 @@ Two views:
 - **Page view** (PDF and comics): `renderPageTile` / `renderPageTiles` draw tiles of a
   page at any zoom; `pdfHitTest`, `pdfWordAt`, `pdfSelectionRects`,
   `pdfTextBetween`, `pdfSearch` work on its text.
-- **Reflowed text** (EPUB, TXT, PDF "Reflow"): `layoutChapter(handle,
-  chapter, width, height, fontSize)` lays out one chapter into screens;
+- **Reflowed text** (EPUB, TXT, MOBI, FB2, PDF "Reflow"):
+  `layoutChapter(handle, chapter, width, height, options)` lays out one
+  chapter into screens;
   `renderFlowPage` draws a screen; `hitTest`, `wordAt`, `selectionRects`,
   `textBetween`, `search` work on the laid-out chapter. `chapterCount`
   gives the chapters.

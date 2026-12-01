@@ -47,14 +47,20 @@ object Native {
      *  stripped copies of it. Register the phone's fonts at start-up. */
     external fun registerFont(script: String, path: String)
 
+    /** A font of a named family for the reader's font menu; the layout
+     *  options' `font` field chooses it. Scripts it lacks use the
+     *  registerFont fonts. Register before the first layout. */
+    external fun registerFontFamily(family: String, script: String, path: String)
+
     /** One of the 14 standard PDF fonts ("Helvetica", "Times-Roman",
      *  "Courier", ...) for PDFs that use it without embedding it. */
     external fun registerStandardFont(name: String, path: String)
 
-    /** The app's own reading colours for theme `code` (16 to 63), ARGB.
-     *  Render calls then take that code. Built in: 0 paper, 1 sepia,
-     *  2 dusk, 3 night, 4 original (PDF colours untouched). 0 or -1. */
-    external fun setThemeColors(code: Int, background: Int, text: Int): Int
+    /** The app's own reading colours for theme `code` (16 to 63), ARGB:
+     *  page, text and links (underlined in reflowed text). Render calls
+     *  then take that code. Built in: 0 paper, 1 sepia, 2 dusk, 3 night,
+     *  4 original (PDF colours untouched). 0 or -1. */
+    external fun setThemeColors(code: Int, background: Int, text: Int, link: Int): Int
 
     // --- books ---------------------------------------------------------
 
@@ -139,10 +145,15 @@ object Native {
      *  chapters. */
     external fun chapterCount(handle: Long): Int
 
-    /** Lays out chapter `chapter` for a screen of width × height pixels
-     *  at `fontSize` pixels; the number of screens, < 0 on error. */
+    /** Lays out chapter `chapter` for a screen of width × height pixels;
+     *  the number of screens, < 0 on error. `options` is a JSON object,
+     *  every field optional: text_size (px, 46), line_height (× text size,
+     *  1.7), margin_left/right/top/bottom (px, 72/72/96/96), paragraph_gap
+     *  (em, 0.6), indent (em; the book's when absent), justify (false),
+     *  hyphenate (true), font (a registerFontFamily family). The place
+     *  survives any change: locators don't depend on layout. */
     external fun layoutChapter(handle: Long, chapter: Int, width: Int, height: Int,
-                               fontSize: Float): Int
+                               options: String?): Int
     external fun renderFlowPage(handle: Long, page: Int, bitmap: Bitmap, theme: Int): Int
 
     /** Positions in the laid-out chapter as Longs: (block shl 32) or byte

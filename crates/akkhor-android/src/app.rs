@@ -31,7 +31,8 @@ static THEMES: Mutex<BTreeMap<jint, Theme>> = Mutex::new(BTreeMap::new());
 pub const CUSTOM_THEMES: std::ops::RangeInclusive<jint> = 16..=63;
 
 /// The app's colours for theme `code` (16 to 63), as ARGB ints
-/// (`0xFFF7F3EA`); render calls then take that code. Alpha is ignored.
+/// (`0xFFF7F3EA`): page, text and links; render calls then take that code.
+/// Alpha is ignored.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_akkhor_Native_setThemeColors(
     _: *mut JNIEnv,
@@ -39,6 +40,7 @@ pub extern "system" fn Java_dev_akkhor_Native_setThemeColors(
     code: jint,
     background: jint,
     text: jint,
+    link: jint,
 ) -> jint {
     guard(-1, || {
         if !CUSTOM_THEMES.contains(&code) {
@@ -55,6 +57,7 @@ pub extern "system" fn Java_dev_akkhor_Native_setThemeColors(
             Theme {
                 background: rgb(background),
                 text: rgb(text),
+                link: rgb(link),
             },
         );
         Ok(0)

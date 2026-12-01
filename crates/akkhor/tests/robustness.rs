@@ -39,7 +39,8 @@ fn exercise(bytes: Vec<u8>, name: &str, fonts: &FontSet) {
     let opts = LayoutOptions {
         width: 240.0,
         height: 360.0,
-        margin_x: 12.0,
+        margin_left: 12.0,
+        margin_right: 12.0,
         margin_top: 12.0,
         margin_bottom: 12.0,
         font_size: 14.0,

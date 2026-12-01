@@ -141,13 +141,19 @@ struct Entry {
     scripts: Vec<Script>,
     style: FontStyle,
     data: FontData,
+    /// The family a reader can choose (`None`: a default font).
+    family: Option<String>,
     loaded: OnceLock<Option<LoadedFont>>,
 }
 
-/// The fonts a document is laid out with.
+/// The fonts a document is laid out with: default fonts per script, and
+/// optional named families (the reader's font choice). With a family
+/// chosen, its fonts come first for the scripts it covers; the defaults
+/// cover the rest.
 #[derive(Default)]
 pub struct FontSet {
     entries: Vec<Entry>,
+    family: Option<String>,
 }
 
 impl FontSet {
@@ -165,13 +171,78 @@ impl FontSet {
     /// Registers a bold, italic or bold-italic face. Without one, bold and
     /// italic text is drawn by emboldening and slanting the regular face.
     pub fn add_styled(&mut self, scripts: &[Script], style: FontStyle, data: FontData) -> FontId {
+        self.push(scripts, style, data, None)
+    }
+
+    /// Registers a font of a named family, used only while that family is
+    /// chosen ([`set_family`](Self::set_family)).
+    pub fn add_family(
+        &mut self,
+        family: &str,
+        scripts: &[Script],
+        style: FontStyle,
+        data: FontData,
+    ) -> FontId {
+        self.push(scripts, style, data, Some(family.to_string()))
+    }
+
+    fn push(
+        &mut self,
+        scripts: &[Script],
+        style: FontStyle,
+        data: FontData,
+        family: Option<String>,
+    ) -> FontId {
         self.entries.push(Entry {
             scripts: scripts.to_vec(),
             style,
             data,
+            family,
             loaded: OnceLock::new(),
         });
         self.entries.len() - 1
+    }
+
+    /// Chooses a family (or none, for the defaults). Unknown names act as
+    /// none. Returns whether the choice changed.
+    pub fn set_family(&mut self, family: Option<&str>) -> bool {
+        let family = family.filter(|f| self.families().any(|g| g == *f));
+        let changed = self.family.as_deref() != family;
+        self.family = family.map(str::to_string);
+        changed
+    }
+
+    /// The chosen family.
+    pub fn family(&self) -> Option<&str> {
+        self.family.as_deref()
+    }
+
+    /// The registered family names, each once.
+    pub fn families(&self) -> impl Iterator<Item = &str> {
+        let mut seen: Vec<&str> = Vec::new();
+        self.entries.iter().filter_map(move |e| {
+            let f = e.family.as_deref()?;
+            (!seen.contains(&f)).then(|| {
+                seen.push(f);
+                f
+            })
+        })
+    }
+
+    /// Entry ids in the order they should be tried: the chosen family's
+    /// fonts, then the defaults. Other families never take part.
+    fn usable(&self) -> impl Iterator<Item = (FontId, &Entry)> {
+        let chosen = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.family.is_some() && e.family == self.family);
+        let defaults = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.family.is_none());
+        chosen.chain(defaults)
     }
 
     /// The font to draw `c` with, in `script` and `style`: the script's own
@@ -188,7 +259,7 @@ impl FontSet {
         let mut candidates: Vec<FontId> = Vec::new();
         for s in order {
             for want_exact in [true, false] {
-                for (id, e) in self.entries.iter().enumerate() {
+                for (id, e) in self.usable() {
                     let style_ok = if want_exact {
                         e.style == style
                     } else {
@@ -200,7 +271,7 @@ impl FontSet {
                 }
             }
         }
-        for (id, e) in self.entries.iter().enumerate() {
+        for (id, e) in self.usable() {
             if e.style == FontStyle::REGULAR && !candidates.contains(&id) {
                 candidates.push(id);
             }
@@ -243,10 +314,9 @@ impl FontSet {
     /// The font for `script`, falling back to the Latin font.
     pub fn for_script(&self, script: Script) -> Option<(FontId, &LoadedFont)> {
         let pick = |s: Script| {
-            self.entries
-                .iter()
-                .position(|e| e.scripts.contains(&s))
-                .and_then(|id| self.get(id).map(|f| (id, f)))
+            self.usable()
+                .find(|(_, e)| e.scripts.contains(&s))
+                .and_then(|(id, _)| self.get(id).map(|f| (id, f)))
         };
         pick(script)
             .or_else(|| pick(Script::Latin))
@@ -272,6 +342,47 @@ impl FontSet {
 
 #[cfg(all(test, feature = "bundled-fonts"))]
 mod tests {
+    #[test]
+    fn families_come_first_where_they_cover() {
+        let mut set = FontSet::bundled();
+        let serif = BUNDLED[0].1;
+        let beng = BUNDLED[1].1;
+        // "Alt" draws Latin with its own copy of a serif; "Other" would draw
+        // Bengali, but is never chosen.
+        let alt = set.add_family(
+            "Alt",
+            &[Script::Latin],
+            FontStyle::REGULAR,
+            FontData::Static(serif),
+        );
+        let other = set.add_family(
+            "Other",
+            &[Script::Bengali],
+            FontStyle::REGULAR,
+            FontData::Static(beng),
+        );
+        let latin = |set: &FontSet| {
+            set.resolve(Script::Latin, FontStyle::REGULAR, 'a')
+                .unwrap()
+                .0
+        };
+        let bengali = |set: &FontSet| {
+            set.resolve(Script::Bengali, FontStyle::REGULAR, 'অ')
+                .unwrap()
+                .0
+        };
+        assert_eq!(latin(&set), 0, "defaults without a family");
+        assert!(set.set_family(Some("Alt")));
+        assert_eq!(latin(&set), alt, "the family's font for its script");
+        assert_eq!(bengali(&set), 1, "defaults for scripts it lacks");
+        assert_ne!(bengali(&set), other, "other families never take part");
+        assert_eq!(set.families().collect::<Vec<_>>(), ["Alt", "Other"]);
+        // Unknown names fall back to the defaults.
+        assert!(set.set_family(Some("Nope")));
+        assert_eq!(set.family(), None);
+        assert_eq!(latin(&set), 0);
+    }
+
     use super::*;
 
     #[test]

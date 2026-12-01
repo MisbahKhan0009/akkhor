@@ -25,7 +25,9 @@ use jni_sys::{JNIEnv, jboolean, jclass, jfloat, jint, jlong, jobject, jstring};
 #[cfg(feature = "flow")]
 use akkhor::flow::{FontSet, GlyphCache, LayoutOptions, Page, Script, fonts::FontData};
 
-static FONTS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+/// Fonts the app registered: family (none for the defaults), script code,
+/// file.
+static FONTS: Mutex<Vec<(Option<String>, String, PathBuf)>> = Mutex::new(Vec::new());
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -129,14 +131,22 @@ fn script_from_code(code: &str) -> Option<Script> {
 fn font_set() -> FontSet {
     let mut set = FontSet::new();
     let registered = FONTS.lock().map(|f| f.clone()).unwrap_or_default();
-    for (code, path) in registered {
+    for (family, code, path) in registered {
         if let Some(script) = script_from_code(&code) {
             let scripts: &[Script] = if script == Script::Latin {
                 &[Script::Latin, Script::Common, Script::Other]
             } else {
                 std::slice::from_ref(&script)
             };
-            set.add(scripts, FontData::Path(path));
+            match family {
+                Some(f) => set.add_family(
+                    &f,
+                    scripts,
+                    akkhor::flow::FontStyle::REGULAR,
+                    FontData::Path(path),
+                ),
+                None => set.add(scripts, FontData::Path(path)),
+            };
         }
     }
     set
@@ -321,12 +331,83 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_registerFont(
         if let Ok(src) = Source::open(&path) {
             akkhor::pdf::register_reference_font(src.shared());
         }
-        FONTS
-            .lock()
-            .map_err(|_| "font registry poisoned")?
-            .push((script, PathBuf::from(path)));
+        FONTS.lock().map_err(|_| "font registry poisoned")?.push((
+            None,
+            script,
+            PathBuf::from(path),
+        ));
         Ok(())
     })
+}
+
+/// A font of a named family the reader's font menu offers: `family` is the
+/// name the layout options' `font` field gives, `script` as in
+/// `registerFont`. Register families before the first layout.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_akkhor_Native_registerFontFamily(
+    env: *mut JNIEnv,
+    _: jclass,
+    family: jstring,
+    script: jstring,
+    path: jstring,
+) {
+    guard((), || {
+        let family = unsafe { jstr(env, family) }.ok_or("family is null")?;
+        let script = unsafe { jstr(env, script) }.ok_or("script is null")?;
+        let path = unsafe { jstr(env, path) }.ok_or("path is null")?;
+        if script_from_code(&script).is_none() {
+            return Err(format!("unknown script code: {script}").into());
+        }
+        FONTS.lock().map_err(|_| "font registry poisoned")?.push((
+            Some(family),
+            script,
+            PathBuf::from(path),
+        ));
+        Ok(())
+    })
+}
+
+/// Layout options from the JSON the app passes (every field optional;
+/// unknown fields ignored), and the font family it names.
+#[cfg(feature = "flow")]
+pub(crate) fn layout_options(
+    json: Option<&str>,
+    width: jint,
+    height: jint,
+) -> Result<(LayoutOptions, Option<String>), Fail> {
+    use akkhor::json::Value;
+    let map = akkhor::json::parse_flat(json.unwrap_or(""))
+        .ok_or("layout options are not a JSON object")?;
+    let num = |k: &str| match map.get(k) {
+        Some(Value::Num(n)) if n.is_finite() => Some(*n as f32),
+        _ => None,
+    };
+    let flag = |k: &str| match map.get(k) {
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    let d = LayoutOptions::default();
+    let opts = LayoutOptions {
+        width: width.max(1) as f32,
+        height: height.max(1) as f32,
+        font_size: num("text_size").unwrap_or(d.font_size).clamp(4.0, 400.0),
+        line_height: num("line_height").unwrap_or(d.line_height).clamp(0.8, 4.0),
+        margin_left: num("margin_left").unwrap_or(d.margin_left).max(0.0),
+        margin_right: num("margin_right").unwrap_or(d.margin_right).max(0.0),
+        margin_top: num("margin_top").unwrap_or(d.margin_top).max(0.0),
+        margin_bottom: num("margin_bottom").unwrap_or(d.margin_bottom).max(0.0),
+        paragraph_gap: num("paragraph_gap")
+            .unwrap_or(d.paragraph_gap)
+            .clamp(0.0, 10.0),
+        indent: num("indent").map(|v| v.clamp(-10.0, 20.0)),
+        justify: flag("justify").unwrap_or(d.justify),
+        hyphenate: flag("hyphenate").unwrap_or(d.hyphenate),
+    };
+    let family = match map.get("font") {
+        Some(Value::Str(f)) if !f.is_empty() => Some(f.clone()),
+        _ => None,
+    };
+    Ok((opts, family))
 }
 
 #[unsafe(no_mangle)]
@@ -833,15 +914,17 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_cancelRendering(
 #[cfg(feature = "flow")]
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_akkhor_Native_layoutChapter(
-    _: *mut JNIEnv,
+    env: *mut JNIEnv,
     _: jclass,
     h: jlong,
     chapter: jint,
     width: jint,
     height: jint,
-    font_size: jfloat,
+    options: jstring,
 ) -> jint {
     guard(-1, || {
+        let json = unsafe { jstr(env, options) };
+        let (opts, family) = layout_options(json.as_deref(), width, height)?;
         with_handle(h, |h| {
             let _ = chapter; // unused in TXT-only builds
             let flow = h.flow.get_or_insert_with(|| FlowState {
@@ -867,13 +950,7 @@ pub unsafe extern "system" fn Java_dev_akkhor_Native_layoutChapter(
                     .chapter(chapter.max(0) as usize)
                     .map_err(Fail::from)?,
             };
-            let opts = LayoutOptions {
-                width: width as f32,
-                height: height as f32,
-                font_size,
-                margin_x: width as f32 * 0.067,
-                ..Default::default()
-            };
+            flow.fonts.set_family(family.as_deref());
             let images: Option<Box<dyn akkhor::flow::ImageProvider + '_>> = match &h.book {
                 #[cfg(feature = "pdf")]
                 Book::Pdf(p) => Some(Box::new(p.reflow_images())),
@@ -1579,8 +1656,9 @@ mod tests {
             unsafe { Java_dev_akkhor_Native_reflowChapterOfPage(n, null, id, 1) },
             0
         );
-        let pages =
-            unsafe { Java_dev_akkhor_Native_layoutChapter(n, null, id, 0, 720, 1280, 40.0) };
+        let pages = unsafe {
+            Java_dev_akkhor_Native_layoutChapter(n, null, id, 0, 720, 1280, std::ptr::null_mut())
+        };
         assert!(pages >= 1, "{pages} pages");
         // Every block start maps to its page and back.
         let blocks = with_handle(id, |h| Ok(h.flow.as_ref().unwrap().doc.blocks.len())).unwrap();

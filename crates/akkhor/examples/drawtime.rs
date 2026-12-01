@@ -24,7 +24,8 @@ fn main() {
         width: w as f32,
         height: h as f32,
         font_size: size,
-        margin_x: w as f32 * 0.067,
+        margin_left: w as f32 * 0.067,
+        margin_right: w as f32 * 0.067,
         ..Default::default()
     };
     let mut pages = Vec::new();

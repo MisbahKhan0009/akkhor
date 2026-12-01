@@ -485,7 +485,8 @@ mod tests {
             width: W as f32,
             height: H as f32,
             font_size: size,
-            margin_x: 30.0,
+            margin_left: 30.0,
+            margin_right: 30.0,
             ..Default::default()
         };
         paginate(&doc, &opts, &FontSet::bundled()).remove(0)

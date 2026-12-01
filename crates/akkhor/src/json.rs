@@ -147,3 +147,195 @@ mod tests {
         assert_eq!(array(["1".into(), "{}".into()]), "[1,{}]");
     }
 }
+
+/// A value of a flat JSON object (options the app passes in).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Num(f64),
+    Bool(bool),
+    Str(String),
+    Null,
+}
+
+/// Reads a flat JSON object: string keys to numbers, booleans, strings or
+/// null. Nested objects and arrays are skipped. `None` when the text is not
+/// an object at all; an empty string reads as an empty object.
+pub fn parse_flat(s: &str) -> Option<std::collections::BTreeMap<String, Value>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut p = Parser {
+        b: s.as_bytes(),
+        i: 0,
+    };
+    p.ws();
+    if p.i == p.b.len() {
+        return Some(out);
+    }
+    p.eat(b'{')?;
+    loop {
+        p.ws();
+        if p.eat(b'}').is_some() {
+            return Some(out);
+        }
+        let key = p.string()?;
+        p.ws();
+        p.eat(b':')?;
+        p.ws();
+        let value = p.value()?;
+        if let Some(v) = value {
+            out.insert(key, v);
+        }
+        p.ws();
+        if p.eat(b',').is_none() {
+            p.ws();
+            p.eat(b'}')?;
+            return Some(out);
+        }
+    }
+}
+
+struct Parser<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl Parser<'_> {
+    fn ws(&mut self) {
+        while self.b.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, c: u8) -> Option<()> {
+        (self.b.get(self.i) == Some(&c)).then(|| self.i += 1)
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.eat(b'"')?;
+        let mut out = Vec::new();
+        loop {
+            let c = *self.b.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => return String::from_utf8(out).ok(),
+                b'\\' => {
+                    let e = *self.b.get(self.i)?;
+                    self.i += 1;
+                    match e {
+                        b'n' => out.push(b'\n'),
+                        b't' => out.push(b'\t'),
+                        b'r' => out.push(b'\r'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'u' => {
+                            let hex = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
+                            self.i += 4;
+                            let mut code = u32::from_str_radix(hex, 16).ok()?;
+                            // A surrogate pair.
+                            if (0xD800..0xDC00).contains(&code)
+                                && self.b.get(self.i..self.i + 2) == Some(b"\\u")
+                            {
+                                let low = std::str::from_utf8(self.b.get(self.i + 2..self.i + 6)?)
+                                    .ok()?;
+                                let low = u32::from_str_radix(low, 16).ok()?;
+                                if (0xDC00..0xE000).contains(&low) {
+                                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                    self.i += 6;
+                                }
+                            }
+                            let ch = char::from_u32(code).unwrap_or('\u{FFFD}');
+                            out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                        }
+                        other => out.push(other),
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+    }
+
+    /// A value; `Some(None)` for a nested object or array, which is skipped.
+    fn value(&mut self) -> Option<Option<Value>> {
+        match *self.b.get(self.i)? {
+            b'"' => Some(Some(Value::Str(self.string()?))),
+            b't' if self.b[self.i..].starts_with(b"true") => {
+                self.i += 4;
+                Some(Some(Value::Bool(true)))
+            }
+            b'f' if self.b[self.i..].starts_with(b"false") => {
+                self.i += 5;
+                Some(Some(Value::Bool(false)))
+            }
+            b'n' if self.b[self.i..].starts_with(b"null") => {
+                self.i += 4;
+                Some(Some(Value::Null))
+            }
+            b'{' | b'[' => {
+                self.skip_nested()?;
+                Some(None)
+            }
+            _ => {
+                let start = self.i;
+                while self
+                    .b
+                    .get(self.i)
+                    .is_some_and(|c| c.is_ascii_digit() || b"+-.eE".contains(c))
+                {
+                    self.i += 1;
+                }
+                let n: f64 = std::str::from_utf8(&self.b[start..self.i])
+                    .ok()?
+                    .parse()
+                    .ok()?;
+                Some(Some(Value::Num(n)))
+            }
+        }
+    }
+
+    fn skip_nested(&mut self) -> Option<()> {
+        let mut depth = 0usize;
+        loop {
+            match *self.b.get(self.i)? {
+                b'"' => {
+                    self.string()?;
+                    continue;
+                }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.i += 1;
+                        return Some(());
+                    }
+                }
+                _ => {}
+            }
+            self.i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod flat_tests {
+    use super::*;
+
+    #[test]
+    fn reads_flat_objects() {
+        let m = parse_flat(
+            r#" {"text_size": 42.5, "justify": true, "font":"Hind \"S\"",
+            "x": null, "nested": {"a": [1, "}"]}, "bn": "\u0985\ud83d\ude00", "neg": -1e2} "#,
+        )
+        .unwrap();
+        assert_eq!(m["text_size"], Value::Num(42.5));
+        assert_eq!(m["justify"], Value::Bool(true));
+        assert_eq!(m["font"], Value::Str("Hind \"S\"".into()));
+        assert_eq!(m["x"], Value::Null);
+        assert!(!m.contains_key("nested"));
+        assert_eq!(m["bn"], Value::Str("অ😀".into()));
+        assert_eq!(m["neg"], Value::Num(-100.0));
+        assert!(parse_flat("").unwrap().is_empty());
+        assert!(parse_flat("{}").unwrap().is_empty());
+        for bad in ["[", "{\"a\"}", "{\"a\":}", "{\"a\":1", "nope", "{\"a\":\"x"] {
+            assert!(parse_flat(bad).is_none(), "{bad}");
+        }
+    }
+}

@@ -22,7 +22,8 @@ pub struct LayoutOptions {
     /// Page size in pixels.
     pub width: f32,
     pub height: f32,
-    pub margin_x: f32,
+    pub margin_left: f32,
+    pub margin_right: f32,
     pub margin_top: f32,
     pub margin_bottom: f32,
     /// Body text size in pixels.
@@ -32,7 +33,13 @@ pub struct LayoutOptions {
     pub line_height: f32,
     /// Space between paragraphs, as a multiple of the font size.
     pub paragraph_gap: f32,
+    /// Justified paragraphs (both edges straight). Off by default: text
+    /// starts on the left and ends ragged, as the reader's design asks.
     pub justify: bool,
+    /// First-line indent of paragraphs, in ems; `None` keeps the book's.
+    pub indent: Option<f32>,
+    /// Hyphenate English words at line ends (never other scripts).
+    pub hyphenate: bool,
 }
 
 impl Default for LayoutOptions {
@@ -40,13 +47,16 @@ impl Default for LayoutOptions {
         Self {
             width: 1080.0,
             height: 1920.0,
-            margin_x: 72.0,
+            margin_left: 72.0,
+            margin_right: 72.0,
             margin_top: 96.0,
             margin_bottom: 96.0,
             font_size: 46.0,
             line_height: 1.7,
             paragraph_gap: 0.6,
-            justify: true,
+            justify: false,
+            indent: None,
+            hyphenate: true,
         }
     }
 }
@@ -240,7 +250,7 @@ impl<'a> Paginator<'a> {
         let (doc, opts, fonts, images) = (self.doc, self.opts, self.fonts, self.images);
         let block = &doc.blocks[block_idx];
         let bottom = opts.height - opts.margin_bottom;
-        let avail = (opts.width - 2.0 * opts.margin_x).max(1.0);
+        let avail = (opts.width - opts.margin_left - opts.margin_right).max(1.0);
         if block.kind == BlockKind::Image {
             let Some((iw, ih)) = block
                 .image
@@ -267,7 +277,7 @@ impl<'a> Paginator<'a> {
             self.current.images.push(PlacedImage {
                 block: block_idx,
                 src: block.image.clone().unwrap_or_default(),
-                x: opts.margin_x + (avail - w) / 2.0,
+                x: opts.margin_left + (avail - w) / 2.0,
                 y: self.y,
                 width: w,
                 height: h,
@@ -297,7 +307,11 @@ impl<'a> Paginator<'a> {
             }
             None => Align::Start,
         };
-        let first_indent = style.indent.unwrap_or(0.0) * opts.font_size;
+        let book_indent = match block.kind {
+            BlockKind::Paragraph => opts.indent.or(style.indent),
+            _ => style.indent,
+        };
+        let first_indent = book_indent.unwrap_or(0.0) * opts.font_size;
 
         let page_empty = self.current.is_empty();
         if style.page_break_before && !page_empty {
@@ -338,14 +352,14 @@ impl<'a> Paginator<'a> {
             let glyphs = shape_styled(segment, &spans, FontStyle::REGULAR, size, fonts);
             // Only English words are hyphenated; don't load a Latin font for
             // a segment without any.
-            let hyphen = if segment.bytes().any(|b| b.is_ascii_alphabetic()) {
+            let hyphen = if opts.hyphenate && segment.bytes().any(|b| b.is_ascii_alphabetic()) {
                 shape_paragraph("-", size, fonts).first().copied()
             } else {
                 None
             };
             let shape = LineShape {
                 avail: avail - indent,
-                left: opts.margin_x + indent,
+                left: opts.margin_left + indent,
                 first_indent: if seg_idx == 0 { first_indent } else { 0.0 },
                 align,
             };
@@ -383,7 +397,7 @@ impl<'a> Paginator<'a> {
                         g
                     })
                     .collect();
-                let left = glyphs.first().map_or(opts.margin_x + indent, |g| g.pen);
+                let left = glyphs.first().map_or(opts.margin_left + indent, |g| g.pen);
                 let right = glyphs.last().map_or(left, |g| g.pen + g.advance);
                 self.current.lines.push(Line {
                     block: block_idx,
@@ -729,7 +743,8 @@ mod tests {
         let doc = Document::from_plain_text(word);
         let opts = LayoutOptions {
             width: 260.0,
-            margin_x: 10.0,
+            margin_left: 10.0,
+            margin_right: 10.0,
             font_size: 30.0,
             ..Default::default()
         };
@@ -887,6 +902,75 @@ mod tests {
     }
 
     #[test]
+    fn layout_options_change_the_layout() {
+        let fonts = FontSet::bundled();
+        let text = "The reader chooses how text sits on the page: margins, \
+                    spacing, alignment and hyphenation. ";
+        let doc = Document::from_html(&format!(
+            "<style>p{{text-indent:1em}}</style><p>{}</p><p>আমার সোনার বাংলা, আমি তোমায় ভালোবাসি।</p>",
+            text.repeat(6)
+        ));
+        let base = LayoutOptions {
+            width: 600.0,
+            height: 2400.0,
+            margin_left: 40.0,
+            margin_right: 40.0,
+            ..Default::default()
+        };
+        let lines = |o: &LayoutOptions| paginate(&doc, o, &fonts).remove(0).lines;
+        // Left-aligned by default: right edges vary; justified: they line up.
+        let ragged = lines(&base);
+        let rights: Vec<f32> = ragged[..ragged.len() - 2].iter().map(|l| l.right).collect();
+        let spread = |v: &[f32]| {
+            v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min)
+        };
+        assert!(spread(&rights) > 10.0, "ragged right by default");
+        let just = lines(&LayoutOptions {
+            justify: true,
+            ..base.clone()
+        });
+        let first_para: Vec<f32> = just
+            .iter()
+            .filter(|l| l.block == 0)
+            .map(|l| l.right)
+            .collect();
+        // Most lines reach the right margin (very loose ones stay ragged).
+        let body = &first_para[..first_para.len() - 1];
+        let flush = body.iter().filter(|r| (**r - 560.0).abs() < 1.0).count();
+        assert!(flush * 10 >= body.len() * 6, "justified: {first_para:?}");
+        let flush_ragged = rights.iter().filter(|r| (**r - 560.0).abs() < 1.0).count();
+        assert!(flush_ragged < flush, "ragged has fewer flush lines");
+        // Margins move every line.
+        let wide = lines(&LayoutOptions {
+            margin_left: 120.0,
+            ..base.clone()
+        });
+        assert!(wide.iter().all(|l| l.left >= 120.0 - 0.5));
+        assert!(wide.len() > ragged.len(), "less room, more lines");
+        // The indent option overrides the book's on paragraphs.
+        let book = ragged[0].left;
+        let none = lines(&LayoutOptions {
+            indent: Some(0.0),
+            ..base.clone()
+        })[0]
+            .left;
+        assert!((book - none - base.font_size).abs() < 1.0, "{book} {none}");
+        // Hyphenation off: no line ends in an inserted hyphen.
+        assert!(ragged.iter().any(Line::hyphenated), "hyphenated by default");
+        let off = lines(&LayoutOptions {
+            hyphenate: false,
+            ..base.clone()
+        });
+        assert!(!off.iter().any(Line::hyphenated));
+        // Line height spreads the lines.
+        let tall = lines(&LayoutOptions {
+            line_height: 2.4,
+            ..base.clone()
+        });
+        assert!(tall[1].top - tall[0].top > ragged[1].top - ragged[0].top + 10.0);
+    }
+
+    #[test]
     fn css_alignment_indent_and_page_breaks() {
         let fonts = FontSet::bundled();
         let doc = Document::from_html(
@@ -903,11 +987,11 @@ mod tests {
         let center = (l[0].left + l[0].right) / 2.0;
         assert!((center - mid).abs() < 2.0, "centred: {center} vs {mid}");
         assert!(
-            (l[1].right - (opts.width - opts.margin_x)).abs() < 2.0,
+            (l[1].right - (opts.width - opts.margin_right)).abs() < 2.0,
             "right-aligned"
         );
         assert!(
-            (l[2].left - (opts.margin_x + 2.0 * opts.font_size)).abs() < 1.0,
+            (l[2].left - (opts.margin_left + 2.0 * opts.font_size)).abs() < 1.0,
             "first-line indent"
         );
         assert_eq!(pages[1].lines[0].block, 3);

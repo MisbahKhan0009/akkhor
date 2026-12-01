@@ -217,7 +217,7 @@ the other (review, reading specs), not for compiling.
 
 ## Done when
 
-- [ ] Layout options (justify off by default, margins, line height, font family, hyphenation)
+- [x] Layout options (justify off by default, margins, line height, font family, hyphenation)
 - [ ] Links: kept, drawn in the link colour with an underline, `linkAt` with targets and note text
 - [ ] Pictures on a screen, drawn full size
 - [ ] Paragraphs on a screen for TalkBack

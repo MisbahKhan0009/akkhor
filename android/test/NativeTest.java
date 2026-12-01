@@ -65,8 +65,8 @@ public class NativeTest {
         Native.registerFont("Latn", root + "/fonts/NotoSerif-Regular.ttf");
         Native.registerFont("Beng", root + "/fonts/NotoSerifBengali-Regular.ttf");
         Native.registerFont("Deva", root + "/fonts/NotoSerifDevanagari-Regular.ttf");
-        check(Native.setThemeColors(16, 0xFFF7F3EA, 0xFF221F1A) == 0, "an app theme");
-        check(Native.setThemeColors(5, 0, 0) == -1, "built-in theme codes are not the app's");
+        check(Native.setThemeColors(16, 0xFFF7F3EA, 0xFF221F1A, 0xFF9A4A00) == 0, "an app theme");
+        check(Native.setThemeColors(5, 0, 0, 0) == -1, "built-in theme codes are not the app's");
 
         // EPUB: info, chapters, layout, locators, ranges, sentences, search.
         long h = Native.openPath(root + "/tests/fixtures/indic-sample.epub", null);
@@ -75,8 +75,14 @@ public class NativeTest {
         String info = Native.info(h);
         check(info != null && info.contains("\"title\":\"অক্ষর: একটি নমুনা বই\""), "EPUB info: " + info);
         check(Native.chapterCount(h) == 3, "chapterCount");
-        int screens = Native.layoutChapter(h, 0, 720, 900, 40f);
+        Native.registerFontFamily("Serif2", "Latn", root + "/fonts/NotoSerif-Regular.ttf");
+        int screens = Native.layoutChapter(h, 0, 720, 900, "{\"text_size\": 40}");
         check(screens > 1, "layoutChapter: " + screens);
+        check(Native.layoutChapter(h, 0, 720, 900, null) >= 1, "layoutChapter, default options");
+        int big = Native.layoutChapter(h, 0, 720, 900, "{\"text_size\": 80, \"line_height\": 2.2, \"justify\": true, \"font\": \"Serif2\"}");
+        check(big > screens, "bigger text, more screens: " + big + " vs " + screens);
+        check(Native.layoutChapter(h, 0, 720, 900, "not json") == -1 && Native.lastErrorKind() == 11, "bad options");
+        check(Native.layoutChapter(h, 0, 720, 900, "{\"text_size\": 40}") == screens, "back to the same layout");
         String second = Native.locatorOfScreen(h, 1);
         check(second != null && second.startsWith("akkhor:1/c0/"), "locatorOfScreen: " + second);
         check(Native.screenOfLocator(h, second) == 1, "screenOfLocator");
@@ -198,7 +204,7 @@ public class NativeTest {
             String kinfo = Native.info(k);
             check(kinfo != null && kinfo.contains(b[2]) && kinfo.contains("\"has_cover\":true"), b[0] + ": " + kinfo);
             check(Native.chapterCount(k) >= 3, b[0] + " chapters");
-            check(Native.layoutChapter(k, 1, 720, 900, 40f) >= 1, b[0] + " layout");
+            check(Native.layoutChapter(k, 1, 720, 900, "{\"text_size\": 40}") >= 1, b[0] + " layout");
             String t = Native.textOfRange(k, "akkhor:1/c1/b0/o0", "akkhor:1/c1/b1/o0");
             check(t != null && !t.isBlank(), b[0] + " text: " + t);
             long ks = Native.searchStart(k, "নদী");
