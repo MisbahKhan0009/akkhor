@@ -1,0 +1,24 @@
+<!-- title: Results | Akkhor -->
+<section class="wrap hero gold"><div class="two" style="align-items:end"><h1>Akkhor beside MuPDF, PDFium and Poppler</h1><p class="lead">These are established engines, and much of Akkhor was learnt from them. The tests look at Bangla and Hindi, and at very large files. A part near the end is about where Akkhor does worse.</p></div></section>
+
+<section class="band" id="results-text">
+ <div class="head"><h2>Text you can copy</h2><p class="lead">The share of characters that come out wrong, over 36 test PDFs. Lower is better.</p></div>
+ <div class="figs"><!-- bars cer --></div>
+</section>
+<section class="blush band" id="results-words"><div class="head"><h2>Words that stay whole</h2><p class="lead">A stray space inside a word is enough to hide it from a search. Higher is better.</p></div><div class="figs"><!-- bars words --></div></section>
+<section class="band" id="results-speed"><div class="head"><h2>A 2,000-page, 308 MB PDF</h2><p class="lead">Time in milliseconds on a two-core cloud machine. Shorter is better.</p></div><div class="figs"><!-- bars speed --></div></section>
+<section class="tint band" id="results-files"><div class="head"><h2>Damaged files, tables and size</h2></div><div class="figs"><!-- bars files --></div></section>
+<section class="blue band" id="results-phone"><div class="two"><div class="stackv"><h2>On a mid-range phone</h2><p class="lead">A Realme 9i with a Snapdragon 680 and Android 13. Middle values over the test books, engine only.</p><p>The first Bangla or Hindi PDF ever opened takes longer, up to 0.4 seconds once, while Akkhor prepares its font tables. They are then kept on disk.</p></div>
+<dl class="rows" style="--line:#ffffff52"><div><dt>0.5 ms</dt><dd>to open a book</dd></div><div><dt>30 ms</dt><dd>to draw a PDF page at the width of the screen</dd></div><div><dt>17 to 22 ms</dt><dd>to draw a screen of reflowed text</dd></div><div><dt>2 to 6 ms</dt><dd>to lay out a chapter</dd></div><div><dt>14 to 20 MB</dt><dd>of memory added while reading</dd></div></dl></div></section>
+<section class="band" id="results-behind"><div class="two"><div class="stackv"><h2>Where Akkhor is behind</h2><p class="lead">Worth knowing before you choose it.</p></div>
+ <dl class="rows">
+  <div><dt>Unknown fonts</dt><dd>When a PDF stores no letters and neither Akkhor nor the phone has its font, the text cannot be recovered. With only its built-in fonts, Akkhor gets 41% of the characters wrong on such files.</dd></div>
+  <div><dt>First draw of a small Bangla page</dt><dd>At double size, MuPDF takes 4.7 ms and PDFium 5.0 ms. Akkhor takes 5.8 ms.</dd></div>
+  <div><dt>Drawing a page again</dt><dd>MuPDF redraws the big PDF's last page in 1.2 ms and PDFium in 1.4 ms. Akkhor takes 2.0 ms.</dd></div>
+  <div><dt>Memory on a Bangla page</dt><dd>11.6 MB at double size, against 9.0 to 10.7 MB for the others.</dd></div>
+  <div><dt>Opening from a cold disk</dt><dd>PDFium opens the big PDF in 2.0 ms, Akkhor in 3.8 ms. Akkhor is ahead once a page has to be drawn.</dd></div>
+  <div><dt>Merged table cells</dt><dd>Such a table is shown as a picture, not as text.</dd></div>
+  <div><dt>Scans</dt><dd>Akkhor shows scanned pages but does not read text from them.</dd></div>
+ </dl></div></section>
+<section class="tint band" id="results-method"><div class="two"><div class="stackv"><h2>How it was measured</h2><p class="lead">The scripts and every number are in the repository, so you can run it again.</p><div class="btns"><a class="btn" href="https://github.com/MisbahKhan0009/akkhor/tree/main/docs/case-study/data">Data files</a><a class="more" href="https://github.com/MisbahKhan0009/akkhor/blob/main/docs/case-study/case-study.md">Full case study</a></div></div>
+ <ul><li>The test PDFs were written for Akkhor and saved by Chrome, LibreOffice, XeLaTeX and Typst. The one real book is copyrighted, so only its numbers are published.</li><li>Akkhor is measured with the PDF's font available as a full copy, as it is in the app when the phone has that font. Where that is not so, the chart says so.</li><li>Each measurement runs in a fresh process. Times are the best of five, or the middle of three from a cold disk.</li><li>Poppler is run through its command-line tools, with start-up time taken off, so its times are less exact.</li><li>Measured in November 2026 with MuPDF 1.28.6, PDFium 156 and Poppler 24.02.</li></ul></div></section>

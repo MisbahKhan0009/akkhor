@@ -1,0 +1,4 @@
+/dist
+/artifact
+/wasm/target
+/src/assets/akkhor.wasm

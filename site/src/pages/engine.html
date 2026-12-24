@@ -1,0 +1,56 @@
+<!-- title: The engine | Akkhor -->
+<section class="blue wrap hero"><div class="two" style="align-items:end"><h1>How Akkhor gets the letters back</h1><p class="lead">In Bangla and Hindi, several letters join into one shape. A PDF keeps the shape and often loses the letters. Akkhor recognises the shape, then works back to the text a person would have typed.</p></div></section>
+
+<section class="band" id="engine-recovery">
+ <div class="head"><h2>From a shape on the page to text you can search</h2><p class="lead">This runs for every font inside a PDF, in this order.</p></div>
+ <ol class="steps">
+  <li><div class="stackv"><h3>Good text is used as it is</h3><p>Some programs also store the real text next to the shapes. When it is there, Akkhor uses it and the next steps are not needed. Bijoy fonts are found by name and converted to Unicode.</p></div><div class="pic"><span class="ra" style="font-size:.62em">evsjv</span><svg viewBox="0 0 44 26" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M2 13h38M29 3l11 10-11 10"/></svg><span class="co">বাংলা</span></div></li>
+  <li><div class="stackv"><h3>The outline is looked up</h3><p>A PDF carries a cut-down copy of its font. The names and rules are gone, but each outline is still there. Akkhor compares it with full copies of fonts it knows: the Noto fonts it brings, and the ones on the phone.</p></div><div class="pic"><span class="ghost">ক্ষ</span><svg viewBox="0 0 44 26" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M2 13h38M29 3l11 10-11 10"/></svg><span class="co">ক্ষ</span></div></li>
+  <li><div class="stackv"><h3>The font's rules are run backwards</h3><p>With the full font, Akkhor shapes thousands of possible syllables and notes which shape each one gives. A shape that only ever appears for স্ত্র means স্ত্র.</p></div><div class="pic"><span class="co">স্ত্র</span><svg viewBox="0 0 44 26" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M2 13h38M29 3l11 10-11 10"/></svg><span class="ra">স ত র</span></div></li>
+  <li><div class="stackv"><h3>The pieces go into reading order</h3><p>The sign ি is drawn before its consonant but typed after it. The reph is drawn after its syllable but typed first. Akkhor moves each to where a reader expects it, and joins split vowels such as ো.</p></div><div class="pic"><span><span class="ra">ি</span><span class="co">ক</span><small>as drawn: sign first</small></span><span>কি<small>as typed: letter, then sign</small></span></div></li>
+ </ol>
+</section>
+
+<section class="blush band" id="engine-type">
+ <div class="head"><h2>Your own words, cut the way Akkhor cuts them</h2><p class="lead">Selections, line breaks and search matches may only begin or end at these edges.</p></div>
+ <div class="two">
+  <div class="try"><div class="field"><label for="split-in">Bangla or Hindi text</label><input class="inp" id="split-in" value="বিজ্ঞানের ক্ষুদ্র যন্ত্র" maxlength="60" autocomplete="off" spellcheck="false"></div><div class="cut" id="split-out" aria-live="polite" lang="bn"><!-- cut --></div></div>
+  <div class="try"><div class="field"><label for="bijoy-in">Bijoy text, as other programs show it</label><input class="inp mono" id="bijoy-in" value="evsjv fvlvi wjwLZ iƒ‡c" maxlength="120" autocomplete="off" spellcheck="false"></div><p class="res" id="bijoy-out" aria-live="polite" lang="bn">বাংলা ভাষার লিখিত রূপে</p></div>
+ </div>
+ <p class="small" id="trystat" style="margin-top:14px" role="status"></p>
+</section>
+
+<section class="band" id="engine-reflow">
+ <div class="head"><h2>A two-column PDF, readable on a phone</h2><p class="lead">Akkhor finds the columns, headings, footnotes, tables and pictures, leaves out page headers and numbers, and sets the text again at any size. Each word still knows its place on the page, so you can switch between the two and stay at the same sentence.</p></div>
+ <div class="pages">
+  <figure><img src="assets/img/two-page.webp" width="1000" height="1417" alt="A two-column Bangla PDF page with a picture" loading="lazy"><figcaption class="small">The PDF page</figcaption></figure>
+  <figure><img src="assets/img/reflow-0.webp" width="600" height="1100" alt="The same text as one column on a dark phone screen" loading="lazy"><figcaption class="small">First screen</figcaption></figure>
+  <figure><img src="assets/img/reflow-1.webp" width="600" height="1100" alt="Second phone screen of the same text" loading="lazy"><figcaption class="small">Second</figcaption></figure>
+  <figure><img src="assets/img/reflow-2.webp" width="600" height="1100" alt="Third phone screen of the same text" loading="lazy"><figcaption class="small">Third of seven</figcaption></figure>
+ </div>
+</section>
+
+<section class="blue band" id="engine-themes">
+ <div class="head"><h2>Dark pages with pictures left in colour</h2><p class="lead">Paper and ink take the theme's colours. Coloured pictures keep theirs, and are dimmed a little on dark themes.</p></div>
+ <div class="themes">
+  <figure><img src="assets/img/theme-original.webp" width="520" height="737" alt="The page in its own colours" loading="lazy"><figcaption>Original</figcaption></figure><figure><img src="assets/img/theme-paper.webp" width="520" height="737" alt="The page on warm paper" loading="lazy"><figcaption>Paper</figcaption></figure><figure><img src="assets/img/theme-sepia.webp" width="520" height="737" alt="The page in sepia" loading="lazy"><figcaption>Sepia</figcaption></figure><figure><img src="assets/img/theme-dusk.webp" width="520" height="737" alt="The page in dark grey" loading="lazy"><figcaption>Dusk</figcaption></figure><figure><img src="assets/img/theme-night.webp" width="520" height="737" alt="The page in black" loading="lazy"><figcaption>Night</figcaption></figure>
+ </div>
+</section>
+
+<section class="band" id="engine-more">
+ <div class="head"><h2>What else a reader app gets</h2></div>
+ <dl class="rows">
+  <div><dt>Search</dt><dd>Different spellings of the same Bangla or Hindi letter match each other: nukta letters, split vowels, ৎ and ত্‍, joiners, upper and lower case.</dd></div>
+  <div><dt>Saved places</dt><dd>A place in a book survives a change of font, size, screen or theme.</dd></div>
+  <div><dt>Library cards</dt><dd>Title, authors, language and cover without opening the whole book.</dd></div>
+  <div><dt>Read aloud</dt><dd>Sentences with their position, ready for the phone's own voice.</dd></div>
+  <div><dt>Page export</dt><dd>Chosen PDF pages saved as a new, real PDF.</dd></div>
+  <div><dt>Damaged files</dt><dd>Eleven fuzz targets run on every push, and every file that once caused a crash is kept as a test.</dd></div>
+  <div><dt>Fonts</dt><dd>A script's font is loaded only when a book uses that script.</dd></div>
+ </dl>
+</section>
+
+<section class="tint band" id="engine-parts">
+ <div class="two"><div class="stackv"><h2>Built from good Rust parts</h2><p class="lead">Akkhor stands on other people's open source work.</p></div>
+ <dl class="rows"><div><dt><a href="https://github.com/LaurenzV/hayro">hayro</a></dt><dd>Reads PDF files, their fonts and image formats.</dd></div><div><dt><a href="https://github.com/harfbuzz/harfrust">HarfRust</a></dt><dd>Turns letters into the right shapes.</dd></div><div><dt><a href="https://github.com/linebender/vello">vello_cpu</a></dt><dd>Fills those shapes with pixels.</dd></div><div><dt>poriborton</dt><dd>The Bijoy table is derived from this MIT-licensed crate.</dd></div></dl></div>
+</section>

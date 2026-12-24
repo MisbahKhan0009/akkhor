@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/akkhor-core", "crates/akkhor-pdf", "crates/akkhor-flow", "crates/akkhor-epub", "crates/akkhor-mobi", "crates/akkhor-fb2", "crates/akkhor-cbz", "crates/akkhor", "crates/akkhor-cli", "crates/akkhor-android"]
-exclude = ["vendor"]
+exclude = ["vendor", "site"]
 
 [workspace.package]
 version = "0.1.0"

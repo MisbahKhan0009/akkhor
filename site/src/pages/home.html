@@ -1,0 +1,103 @@
+<!-- title: Akkhor | A reading engine for Bangla and Hindi books -->
+<section class="gold wrap first">
+ <div class="stackv">
+  <h1>A reading engine that keeps Bangla and Hindi letters whole</h1>
+  <p class="lead">Akkhor opens PDF, EPUB, Kindle, FictionBook, comic and text files. When you copy, search or select, every conjunct stays in one piece. It is written in Rust, and an offline Android reader is being built on it.</p>
+  <div class="btns"><a class="btn" href="#home-try">Try the engine here</a><a class="more" href="https://github.com/MisbahKhan0009/akkhor">Source on GitHub</a></div>
+ </div>
+ <div class="conj" id="conj">
+  <div class="stage" aria-hidden="true"><span class="a">ক</span><span class="b">ষ</span><span class="c"></span><span class="whole" data-t="ক্ষ"></span></div>
+  <p class="eq" aria-live="polite"><b>ক</b> and <b>ষ</b> are drawn as one shape: <b>ক্ষ</b></p>
+  <div class="picks" role="group" aria-label="Conjuncts">
+   <button aria-pressed="true" data-l="ক ষ">ক্ষ</button><button aria-pressed="false" data-l="জ ঞ">জ্ঞ</button><button aria-pressed="false" data-l="ন ত র">ন্ত্র</button><button aria-pressed="false" data-l="হ ম">হ্ম</button><button aria-pressed="false" data-l="ষ ণ">ষ্ণ</button><button aria-pressed="false" data-l="द ध">द्ध</button><button aria-pressed="false" data-l="ज ञ">ज्ञ</button><button aria-pressed="false" data-l="श र">श्र</button>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="home-try">
+ <div class="head"><h2>The engine, running in this page</h2>
+ <p class="lead">This is the real engine, compiled for the browser. Pick a book and tap any letter. The books were written to test Akkhor.</p></div>
+ <div class="demo" id="demo">
+  <div class="pick">
+   <div class="books" role="group" aria-label="Books">
+    <button aria-pressed="true" data-f="bangla-no-text-layer.pdf"><b>Bangla PDF, letters removed</b><span>Only the drawn shapes are left</span></button>
+    <button aria-pressed="false" data-f="bangla-two-columns.pdf"><b>Two-column Bangla PDF</b><span>Page view and reflow</span></button>
+    <button aria-pressed="false" data-f="bijoy.pdf"><b>PDF typed in Bijoy</b><span>Old encoding, read as Unicode</span></button>
+    <button aria-pressed="false" data-f="hindi.azw3"><b>Hindi Kindle book</b><span>AZW3</span></button>
+    <button aria-pressed="false" data-f="bangla.epub"><b>Bangla EPUB</b><span>Three chapters</span></button>
+    <button aria-pressed="false" data-f="comic.cbz"><b>Comic</b><span>CBZ, three pages</span></button>
+   </div>
+   <label class="drop" id="drop"><b>Open your own file</b><span class="small soft">It stays in your browser. Nothing is uploaded. Up to 80 MB.</span><input class="vh" type="file" id="own-file" accept=".pdf,.epub,.mobi,.azw,.azw3,.fb2,.cbz,.txt,.zip"></label>
+  </div>
+  <div class="sheet">
+   <div class="bar">
+    <div class="seg" id="viewseg" role="group" aria-label="View"><button data-v="page" aria-pressed="false">Page</button><button data-v="reflow" aria-pressed="true">Reflow</button></div>
+    <div class="sw" role="group" aria-label="Theme"><button data-t="0" aria-pressed="true" aria-label="Paper" style="background:#f7f3ea"></button><button data-t="1" aria-pressed="false" aria-label="Sepia" style="background:#f1e4cc"></button><button data-t="2" aria-pressed="false" aria-label="Dusk" style="background:#2a2825"></button><button data-t="3" aria-pressed="false" aria-label="Night" style="background:#000"></button></div>
+    <div class="btns" style="gap:6px" id="sizes"><button class="ico" data-s="-1" aria-label="Smaller text">A−</button><button class="ico" data-s="1" aria-label="Larger text">A+</button></div>
+   </div>
+   <div class="view" id="view"><img id="poster" src="assets/img/poster.webp" alt="A page of Bangla text laid out by Akkhor" width="900" height="1200"><canvas id="cv" role="img" aria-label="The page drawn by Akkhor" hidden></canvas></div>
+   <div class="turn"><button class="ico" id="prev" aria-label="Previous page"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12.500 3.500 6 10l6.500 6.500"/></svg></button><span class="stat" id="where" aria-live="polite"></span><button class="ico" id="next" aria-label="Next page"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M7.500 3.500 14 10l-6.500 6.500"/></svg></button></div>
+   <p class="stat" id="stat" role="status">The engine loads when you get here (6.2 MB).</p>
+  </div>
+  <div class="side">
+   <div><div class="syl" id="syl" lang="bn">ক্ষ</div><div class="chars" id="chars"><span>ক<small>U+0995</small></span><span>◌্<small>U+09CD</small></span><span>ষ<small>U+09B7</small></span></div><p class="small soft" id="sylnote" style="margin-top:10px">One shape on the page, three characters in the text. Tap another letter.</p></div>
+   <div class="field"><label for="demo-q" id="demo-ql">Search this chapter</label><input class="inp" id="demo-q" value="ক" autocomplete="off" spellcheck="false"><p class="small soft" id="found" aria-live="polite">A search for ক skips the ক inside ক্ষ, because that is another letter to a reader.</p></div>
+   <details class="copied"><summary>Text on this page, as copied</summary><pre id="copy" lang="bn" tabindex="0"></pre></details>
+  </div>
+ </div>
+</section>
+
+<section class="blue band" id="home-copy">
+ <div class="head"><h2>The same line, copied out of the same PDF</h2>
+ <p class="lead">A PDF stores shapes, not letters. Each engine has to work out the letters again, and that is where Bangla and Hindi break.</p></div>
+ <div class="tabs" role="tablist" aria-label="Kind of PDF"><button role="tab" id="tab-hi" aria-controls="cmp-hi" aria-selected="true">Hindi, saved by Chrome</button><button role="tab" id="tab-none" aria-controls="cmp-none" aria-selected="false" tabindex="-1">Bangla, no letters stored</button><button role="tab" id="tab-bij" aria-controls="cmp-bij" aria-selected="false" tabindex="-1">Bangla typed in Bijoy</button></div>
+ <!-- cmp -->
+ <p class="small" style="margin-top:22px">First line of three test PDFs. The first and third are from the November 2026 comparison (MuPDF 1.28.6, PDFium 156, Poppler 24.02). The second was run on 24 December 2026 with MuPDF 1.28.7, PDFium 159 and Poppler 24.02; □ marks a character that cannot be shown.</p>
+</section>
+
+<section class="blush band">
+ <div class="two" style="align-items:center">
+  <div class="stackv">
+   <h2>Akkhor Reader, an Android app on top of the engine</h2>
+   <p class="lead">It finds the books on your phone, opens all of these formats and remembers your page. It has no internet permission, so nothing you read leaves the phone.</p>
+   <p>The library and the reader are built and pass their tests on an emulator. Highlights, notes and search inside books come next. There is no release to install yet.</p>
+   <a class="btn" href="@reader">More about the app</a>
+  </div>
+  <div class="three">
+   <figure class="ph"><img src="assets/img/app-library-dark.webp" width="360" height="800" alt="The library in dark mode with a book in progress at the top" loading="lazy"></figure>
+   <figure class="ph"><img src="assets/img/app-bangla.webp" width="360" height="800" alt="A chapter of a Bangla FictionBook file" loading="lazy"></figure>
+   <figure class="ph"><img src="assets/img/app-appearance-bn.webp" width="360" height="800" alt="Appearance settings with the interface in Bangla" loading="lazy"></figure>
+  </div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="two">
+  <div class="stackv">
+   <h2>A 2,000-page book opens at its last page in 12.5 ms</h2>
+   <p class="lead">The test file is a 308 MB PDF, read from a disk with an empty cache. Akkhor maps the file into memory and reads only the parts it needs.</p>
+   <p>These numbers come from a two-core cloud machine. On a Realme 9i, a mid-range phone, a PDF page draws in about 30 ms.</p>
+   <a class="more" href="@results">All results, and where Akkhor is behind</a>
+  </div>
+  <!-- bars cold -->
+ </div>
+</section>
+
+<section class="tint band">
+ <div class="head"><h2>Six kinds of books, each with its own switch</h2><p class="lead">A format you leave out is not compiled at all. A format you keep uses no memory until you open such a file.</p></div>
+ <dl class="rows">
+  <div><dt>PDF</dt><dd>Drawn page by page at any zoom, or reflowed like an ebook: columns, headings, footnotes, tables and pictures in reading order.</dd></div>
+  <div><dt>EPUB</dt><dd>EPUB 2 and 3, with contents, styles and pictures. Chapters are read when you reach them.</dd></div>
+  <div><dt>Kindle</dt><dd>MOBI, AZW and AZW3. Books with DRM are recognised and refused.</dd></div>
+  <div><dt>FictionBook</dt><dd>FB2 and zipped FB2, with notes, poems and series.</dd></div>
+  <div><dt>Comics</dt><dd>CBZ with JPEG, PNG, WebP and GIF pages, right-to-left manga included.</dd></div>
+  <div><dt>Plain text</dt><dd>UTF-8, UTF-16 and Windows-1252. Bangla typed in Bijoy is found and converted.</dd></div>
+ </dl>
+</section>
+
+<section class="gold band">
+ <div class="two" style="align-items:end">
+  <div class="stackv"><h2>Open source, and still early</h2><p class="lead">The engine is at version 0.1. The Android interface is fixed and only grows from here; the Rust interface may still change. The licence is MIT or Apache 2.0, whichever suits you.</p></div>
+  <div class="btns"><a class="btn" href="@docs">Read the docs</a><a class="more" href="https://github.com/MisbahKhan0009/akkhor">Engine on GitHub</a><a class="more" href="https://github.com/MisbahKhan0009/akkhor-reader">App on GitHub</a></div>
+ </div>
+</section>

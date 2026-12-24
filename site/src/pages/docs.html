@@ -1,0 +1,114 @@
+<!-- title: Docs | Akkhor -->
+<div class="wrap docs">
+<nav class="toc" aria-label="On this page"><a href="#docs-start">Command line</a><a href="#docs-rust">In a Rust project</a><a href="#docs-switches">Format switches</a><a href="#docs-reflow">Reflowed text</a><a href="#docs-android">On Android</a><a href="#docs-draw">Drawing and taps</a><a href="#docs-errors">Errors</a><a href="#docs-web">In a web page</a><a href="#docs-help">Getting help</a></nav>
+<div class="prose">
+<h1>Akkhor in your own project</h1>
+<p class="lead">You need Rust 1.88 or newer. Akkhor is not on crates.io yet, so these steps use the GitHub repository.</p>
+
+<h2 id="docs-start">Command line</h2>
+<p>The quickest look at the engine: one command that draws a page into a PNG, prints its text, or searches it.</p>
+<pre data-code>git clone https://github.com/MisbahKhan0009/akkhor
+cd akkhor
+cargo build --release -p akkhor-cli
+
+# a Bangla EPUB page as a picture
+target/release/akkhor tests/fixtures/indic-sample.epub --out page.png
+
+# a PDF page in sepia, at double size
+target/release/akkhor tests/fixtures/indic.pdf --scale 2 --theme sepia --out pdf.png
+
+# search, and the text of a Kindle book
+target/release/akkhor tests/fixtures/indic-sample.epub --search "ক্ষ"
+target/release/akkhor tests/corpus/formats/bn.azw3 --text</pre>
+
+<h2 id="docs-rust">In a Rust project</h2>
+<p>Add the repository to <code>Cargo.toml</code>. The <code>[patch]</code> part is needed whenever PDF is on: Akkhor uses its own slightly changed copy of the PDF parser.</p>
+<pre data-code>[dependencies]
+akkhor = { git = "https://github.com/MisbahKhan0009/akkhor" }
+
+[patch.crates-io]
+hayro-syntax = { git = "https://github.com/MisbahKhan0009/akkhor" }</pre>
+<p>Then open a book and draw a page. The pixels are RGBA, premultiplied.</p>
+<pre data-code>use akkhor::{Book, Theme};
+
+let book = akkhor::open("book.pdf")?;
+println!("{:?}", book.info().title);
+
+if let Book::Pdf(pdf) = &amp;book {
+    let page = pdf.render_page(0, 2.0, &amp;Theme::PAPER)?;
+    println!("{} x {}", page.width, page.height);
+}</pre>
+<p class="note">Version 0.1. The Rust interface may change between versions.</p>
+
+<h2 id="docs-switches">Format switches</h2>
+<p>All formats are on unless you say otherwise. For EPUB only, with Akkhor's own fonts:</p>
+<pre data-code>[dependencies.akkhor]
+git = "https://github.com/MisbahKhan0009/akkhor"
+default-features = false
+features = ["epub", "bundled-fonts"]</pre>
+<table class="stack sw3"><thead><tr><th>Switch</th><th>What it adds</th><th class="n">On by default</th></tr></thead><tbody>
+<tr><td><code>pdf</code></td><td>PDF pages, text and reflow</td><td>Yes</td></tr>
+<tr><td><code>pdf-scans</code></td><td>Decoders for scanned PDFs, about 0.45 MB on arm64</td><td>Yes</td></tr>
+<tr><td><code>pdf-standard-fonts</code></td><td>The 14 standard PDF fonts, about 0.27 MB</td><td>Yes</td></tr>
+<tr><td><code>epub</code></td><td>EPUB 2 and 3</td><td>Yes</td></tr>
+<tr><td><code>txt</code></td><td>Plain text, with Bijoy detection</td><td>Yes</td></tr>
+<tr><td><code>mobi</code></td><td>MOBI, AZW, AZW3 and PalmDOC, about 57 KB</td><td>Yes</td></tr>
+<tr><td><code>fb2</code></td><td>FictionBook, about 39 KB</td><td>Yes</td></tr>
+<tr><td><code>cbz</code></td><td>Comics, with WebP and GIF, about 214 KB</td><td>Yes</td></tr>
+<tr><td><code>pdf-write</code></td><td>Chosen pages saved as a new PDF</td><td>No</td></tr>
+<tr><td><code>pdf-cjk</code></td><td>Chinese, Japanese and Korean character maps</td><td>No</td></tr>
+<tr><td><code>bundled-fonts</code></td><td>Noto Serif for Latin, Bangla and Devanagari</td><td>No</td></tr>
+</tbody></table>
+
+<h2 id="docs-reflow">Reflowed text</h2>
+<p>EPUB, Kindle, FictionBook and text files share one set of steps: get a chapter, lay it out for a screen size, draw a screen. The first screen is ready before the rest is laid out.</p>
+<pre data-code>use akkhor::Theme;
+use akkhor::flow::{FontSet, GlyphCache, LayoutOptions, Paginator, render_page};
+
+let flow = book.flow().expect("a book of text");
+let chapter = flow.chapter(0)?;
+let images = flow.images(0);
+
+let fonts = FontSet::bundled(); // needs the bundled-fonts switch
+let options = LayoutOptions {
+    width: 1080.0,
+    height: 1920.0,
+    font_size: 46.0,
+    ..Default::default()
+};
+let mut screens = Paginator::new(&amp;chapter, &amp;options, &amp;fonts, images.as_deref());
+let first = screens.next().unwrap();
+
+let mut pixels = vec![0u8; 1080 * 1920 * 4];
+let mut glyphs = GlyphCache::default();
+render_page(
+    &amp;first, &amp;fonts, images.as_deref(), &amp;mut glyphs,
+    &amp;Theme::NIGHT, 1080, 1920, &amp;mut pixels,
+)?;</pre>
+
+<h2 id="docs-android">On Android</h2>
+<p>An app needs <code>libakkhor.so</code> and one Kotlin file, <a href="https://github.com/MisbahKhan0009/akkhor/blob/main/android/Native.kt"><code>android/Native.kt</code></a>, copied as it is. The interface is at version 2. New calls may be added; the ones you use will not change under the same version.</p>
+<p>When the app starts, check the version, name a cache folder, and register the phone's fonts:</p>
+<pre data-code>check(Native.apiVersion() == Native.API_VERSION)
+
+Native.setCacheDir(context.cacheDir.resolve("akkhor").path)
+Native.registerFont("Latn", "/system/fonts/NotoSerif-Regular.ttf")
+Native.registerFont("Beng", "/system/fonts/NotoSerifBengali-Regular.ttf")
+Native.registerFont("Deva", "/system/fonts/NotoSerifDevanagari-Regular.ttf")</pre>
+<p>A phone may keep its fonts under other names, so check that each file exists. The fonts do two jobs: they draw the text, and they help to read PDFs that carry cut-down copies of them.</p>
+
+<h2 id="docs-draw">Drawing and taps</h2>
+<ul><li>A book is a <code>Long</code> handle from <code>openPath</code> or <code>openFd</code>. Give it back with <code>close</code>.</li><li>Pages are drawn straight into an Android <code>Bitmap</code>.</li><li>Any call may come from any thread. Calls on one book wait for each other; different books run side by side.</li><li>Offsets in text are UTF-8 bytes. Kotlin counts differently, so convert with <code>utf16Offset</code> and <code>utf8Offset</code>.</li></ul>
+<p>All calls are explained in the <a href="https://github.com/MisbahKhan0009/akkhor/blob/main/docs/api/android.md">Android interface guide</a>. The <a href="https://github.com/MisbahKhan0009/akkhor-reader/tree/main/engine">reader app's engine module</a> shows them in use.</p>
+
+<h2 id="docs-errors">Errors</h2>
+<p>A damaged file gives an error, not a crash. When a call fails, <code>lastErrorKind()</code> says what happened and <code>lastError()</code> says it in words.</p>
+<table class="stack"><thead><tr><th class="n">Kind</th><th>Meaning</th></tr></thead><tbody>
+<tr><td>1</td><td>The file is damaged</td></tr><tr><td>2</td><td>Protected by DRM; never opened</td></tr><tr><td>3</td><td>A password is needed</td></tr><tr><td>4</td><td>The password is wrong</td></tr><tr><td>5</td><td>A known format Akkhor does not read, or a switch that is off</td></tr><tr><td>6</td><td>Not found</td></tr><tr><td>7</td><td>Out of range, such as a page past the end</td></tr><tr><td>8</td><td>Cancelled</td></tr><tr><td>9</td><td>An unknown format</td></tr><tr><td>10</td><td>The file could not be read from storage</td></tr><tr><td>11</td><td>A wrong argument, such as a closed book</td></tr><tr><td>12</td><td>A bug in the engine that was caught</td></tr></tbody></table>
+
+<h2 id="docs-web">In a web page</h2>
+<p>The engine on this site is an experiment: Akkhor built for <code>wasm32-unknown-unknown</code> without changes, behind a small wrapper with calls such as open, draw, tap and find. It is 6.2 MB with every default format and the Noto fonts inside. There is no official web package.</p>
+
+<h2 id="docs-help">Getting help</h2>
+<p>Questions and bugs go to <a href="https://github.com/MisbahKhan0009/akkhor/issues">GitHub issues</a>. For a file that opens wrongly, a small example that you are allowed to share helps most.</p>
+</div></div>

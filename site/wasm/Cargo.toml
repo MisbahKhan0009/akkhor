@@ -1,0 +1,23 @@
+[package]
+name = "akkhor-web"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+akkhor = { path = "../../crates/akkhor", features = ["bundled-fonts"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]
+
+[patch.crates-io]
+hayro-syntax = { path = "../../vendor/hayro-syntax" }

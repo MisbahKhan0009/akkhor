@@ -235,6 +235,15 @@ EPUB could abort the app through the part count; the last picture of a
 split chapter was lost) and twelve orange ones, all fixed or documented.
 The phone run for 6b is still to come.
 
+### Website (2026-12-24)
+
+Six pages (Home, Engine, Reader app, Results, Docs, About) in [`site/`](../site), with the engine itself running in the browser as WebAssembly.
+
+- [x] Site source, browser build of the engine, build script
+- [x] Workflow that builds and deploys on a push to `main`
+- [ ] GitHub Pages switched on in the repository settings
+- [ ] Bangla and Hindi words on the site read by a native reader
+
 ### Phase 7: More scripts ⬜
 
 Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam fonts and test corpora; Sinhala syllable rules; then bidi and right-to-left (Arabic, Urdu), then CJK line breaking.
